@@ -20,10 +20,10 @@ with the real CAP alerts under ``tests/watch/data`` and the CAP/XML token
 dictionary beside this file::
 
     mkdir -p corpus && cp tests/watch/data/*.cap.xml corpus/
-    PYTHONPATH=src python tests/fuzz/atheris_cap_parser.py corpus \\
-        -dict=tests/fuzz/cap.dict -max_total_time=60
+    PYTHONPATH=src python -m tests.fuzz.atheris_cap_parser corpus \\
+        -dict=tests/fuzz/cap.dict -max_len=65536 -max_total_time=60
 
-Replay a crash with ``python tests/fuzz/atheris_cap_parser.py crash-<sha1>``.
+Replay a crash with ``PYTHONPATH=src python -m tests.fuzz.atheris_cap_parser crash-<sha1>``.
 """
 
 from __future__ import annotations
@@ -32,13 +32,11 @@ import sys
 
 import atheris
 
+from tests.fuzz.cap_fuzz_input import document_from_bytes
+
 with atheris.instrument_imports(include=["omni_mercury_engine"]):
     from omni_mercury_engine.alerting.cap_generator import CAPAlertGenerator
     from omni_mercury_engine.watch.world import parse_cap
-
-#: Upper bound on one decoded document, in characters. CAP alerts are a few
-#: kilobytes; a bound keeps each execution fast enough to explore widely.
-MAX_DOCUMENT_CHARS = 8192
 
 
 def check_document(document: str) -> None:
@@ -65,14 +63,10 @@ def check_document(document: str) -> None:
 def fuzz_one_input(data: bytes) -> None:
     """libFuzzer entry point: decode the bytes and check both parsers.
 
-    The bytes are decoded as UTF-8 (invalid sequences replaced) rather than
-    through ``FuzzedDataProvider``, so a seed file is the exact document the
-    parsers see and mutations stay close to real alerts.
-
     Args:
-        data: Fuzzer-generated input.
+        data: Fuzzer-generated input (see ``cap_fuzz_input.document_from_bytes``).
     """
-    check_document(data.decode("utf-8", errors="replace")[:MAX_DOCUMENT_CHARS])
+    check_document(document_from_bytes(data))
 
 
 def main() -> None:

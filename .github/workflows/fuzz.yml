@@ -56,7 +56,8 @@ jobs:
       - name: Install the hash-locked fuzz environment
         # Mercury's core dependencies plus the ci-fuzz group (Atheris), all
         # from uv.lock with hashes. The harness imports the parsers from
-        # src/ via PYTHONPATH, so the engine (and AMA) is not installed.
+        # src/ via PYTHONPATH and runs as a module from the checkout root,
+        # so the engine (and AMA) is not installed.
         run: |
           python -m pip install --require-hashes -r "${GITHUB_WORKSPACE}/requirements/ci/pip.txt"
           python -m pip install --require-hashes -r "${GITHUB_WORKSPACE}/requirements/ci/uv.txt"
@@ -71,8 +72,9 @@ jobs:
           corpus="${RUNNER_TEMP}/cap-corpus"
           mkdir -p "${corpus}"
           cp tests/watch/data/*.cap.xml "${corpus}/"
-          python tests/fuzz/atheris_cap_parser.py "${corpus}" \
+          python -m tests.fuzz.atheris_cap_parser "${corpus}" \
             -dict=tests/fuzz/cap.dict \
+            -max_len=65536 \
             -max_total_time="${FUZZ_SECONDS}" \
             -rss_limit_mb=2048 \
             -print_final_stats=1

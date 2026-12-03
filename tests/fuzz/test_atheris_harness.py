@@ -19,6 +19,7 @@ from pathlib import Path
 
 from omni_mercury_engine.alerting.cap_generator import CAPAlertGenerator
 from omni_mercury_engine.watch.world import parse_cap
+from tests.fuzz.cap_fuzz_input import MAX_DOCUMENT_BYTES, document_from_bytes
 
 _REPO = Path(__file__).resolve().parents[2]
 _HARNESS = _REPO / "tests" / "fuzz" / "atheris_cap_parser.py"
@@ -29,7 +30,7 @@ _SEEDS = sorted((_REPO / "tests" / "watch" / "data").glob("*.cap.xml"))
 
 def test_the_workflow_runs_the_harness_with_its_dictionary_and_seeds() -> None:
     workflow = _WORKFLOW.read_text(encoding="utf-8")
-    assert "python tests/fuzz/atheris_cap_parser.py" in workflow
+    assert "python -m tests.fuzz.atheris_cap_parser" in workflow
     assert "-dict=tests/fuzz/cap.dict" in workflow
     assert "cp tests/watch/data/*.cap.xml" in workflow
     assert "--group ci-fuzz" in workflow
@@ -63,13 +64,26 @@ def test_the_dictionary_is_valid_libfuzzer_syntax() -> None:
         assert re.fullmatch(r'"(?:[^"\\]|\\.)+"', entry), entry
 
 
-def test_every_seed_satisfies_the_contract_the_harness_checks() -> None:
-    """A seed that broke the contract would crash the lane before it fuzzed."""
+def test_every_seed_reaches_the_parsers_whole_and_valid() -> None:
+    """Each seed goes through the harness's own input path and parses as an alert.
+
+    The path truncated at 8192 characters once; the 10.7 KB multilingual
+    MeteoSwiss seed lost its closing tags and reached the parsers as malformed
+    XML, so the fuzzer never mutated a valid alert from it.
+    """
     assert len(_SEEDS) >= 2
     for seed in _SEEDS:
-        document = seed.read_bytes().decode("utf-8", errors="replace")
+        raw = seed.read_bytes()
+        assert len(raw) <= MAX_DOCUMENT_BYTES, f"{seed.name} exceeds the harness bound"
+        document = document_from_bytes(raw)
+        assert document == raw.decode("utf-8", errors="replace"), seed.name
         assert isinstance(parse_cap(document), dict), seed.name
         assert isinstance(CAPAlertGenerator.validate_cap_xml(document), bool)
+
+
+def test_the_workflow_max_len_matches_the_harness_bound() -> None:
+    workflow = _WORKFLOW.read_text(encoding="utf-8")
+    assert f"-max_len={MAX_DOCUMENT_BYTES}" in workflow
 
 
 def test_the_ci_fuzz_marker_admits_only_pythons_atheris_ships_wheels_for() -> None:
