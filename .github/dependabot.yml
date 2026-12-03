@@ -138,6 +138,14 @@ updates:
       # "stale-ignore" once a TensorFlow release lifts the cap.
       - dependency-name: "h5py"
         versions: [">=3.15.0"]
+      # wfdb 5.1.0 added ``physionet``, which requires boto3; botocore declares
+      # ``python-dateutil<3.0.0``, so every wfdb from 5.1.0 (checked through
+      # 5.15.0 with ``uv lock --dry-run -P wfdb==<v>``) downgrades
+      # python-dateutil 4.0.0 -> 2.9.0.post0 and adds the AWS SDK to the
+      # project for a waveform reader. 5.0.0 updates cleanly and stays allowed.
+      # The replay reports this entry as stale once a release updates cleanly.
+      - dependency-name: "wfdb"
+        versions: [">=5.1.0"]
     # Vulnerability alerts configuration
     # Prioritize security updates over feature updates
     versioning-strategy: "increase-if-necessary"

@@ -26,6 +26,10 @@
 #   sqlite3 -- bookworm, trixie, forky vulnerable; sid fixed 3.54.1-2 (upstream 3.54.0)
 #   acl     -- bookworm, trixie vulnerable; forky, sid fixed 2.4.0-1
 #   systemd -- bookworm, trixie vulnerable; forky 262-1, sid 262.2-1 fixed (upstream 261.2)
+#   openssl -- (2026-12-03) bookworm not affected; trixie, trixie-security <postponed>;
+#              forky vulnerable; sid 3.6.5-2 fixed for CVE-2026-124709 and
+#              CVE-2026-107494 (OpenSSL advisories 20261117, 20261124; upstream
+#              openssl-3.5 commit 734c6cd7)
 
 package trivy
 
@@ -60,6 +64,22 @@ fixed_in_place := {
 	"libudev1": {
 		"version": "262.2-1",
 		"cves": {"CVE-2026-16742"},
+	},
+	# OpenSSL QUIC stack (Debian trixie <postponed>; fixed in unstable 3.6.5-2)
+	"libssl3t64": {
+		"version": "3.6.5-2",
+		"cves": {
+			"CVE-2026-124709", # QUIC server keeps reset-stream state (unbounded memory)
+			"CVE-2026-107494", # QUIC unbounded RETIRE_CONNECTION_ID queueing (OOM)
+		},
+	},
+	"openssl": {
+		"version": "3.6.5-2",
+		"cves": {"CVE-2026-124709", "CVE-2026-107494"},
+	},
+	"openssl-provider-legacy": {
+		"version": "3.6.5-2",
+		"cves": {"CVE-2026-124709", "CVE-2026-107494"},
 	},
 }
 

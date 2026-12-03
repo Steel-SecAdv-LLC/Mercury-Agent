@@ -50,10 +50,11 @@ _POLICY = _REPO / "trivy-fixed-in-place.rego"
 _LEDGER = _REPO / ".trivyignore"
 _WORKFLOWS = _REPO / ".github" / "workflows"
 
-#: The snapshot source line the runtime stage writes, with its required options.
+#: The snapshot source line the runtime stage writes for one snapshot build
+#: argument, with its required options (signature check, fixed timestamp).
 _SNAPSHOT_SOURCE = (
     "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] "
-    "http://snapshot.debian.org/archive/debian/${DEBIAN_FIX_SNAPSHOT}/ sid main"
+    "http://snapshot.debian.org/archive/debian/${{{arg}}}/ sid main"
 )
 _SOURCE_FILE = "/etc/apt/sources.list.d/debian-fixed-in-place.list"
 _PIN_FILE = "/etc/apt/preferences.d/debian-fixed-in-place"
@@ -148,10 +149,20 @@ def test_policy_cves_are_remediated_not_also_accepted() -> None:
 def test_unstable_source_is_pinned_signed_low_priority_and_removed() -> None:
     stage = _runtime_stage()
     args = _runtime_args()
-    assert re.fullmatch(
-        r"\d{8}T\d{6}Z", args.get("DEBIAN_FIX_SNAPSHOT", "")
-    ), "DEBIAN_FIX_SNAPSHOT must be one snapshot timestamp, so the source never moves"
-    assert _SNAPSHOT_SOURCE in stage, "the snapshot source line lost its pin or signature check"
+    snapshots = sorted(name for name in args if name.endswith("_SNAPSHOT"))
+    assert "DEBIAN_FIX_SNAPSHOT" in snapshots, snapshots
+    for name in snapshots:
+        assert re.fullmatch(
+            r"\d{8}T\d{6}Z", args[name]
+        ), f"{name} must be one snapshot timestamp, so the source never moves"
+        assert (
+            _SNAPSHOT_SOURCE.format(arg=name) in stage
+        ), f"the {name} source line lost its pin or signature check"
+    # Every snapshot source the stage writes is one of the pinned arguments:
+    # no bare-suite or moving unstable source can be added beside them.
+    written = re.findall(r"snapshot\.debian\.org/archive/debian/\$\{([A-Z0-9_]+)\}/", stage)
+    assert written and set(written) == set(snapshots), (written, snapshots)
+    assert "deb.debian.org/debian sid" not in stage and " unstable main" not in stage
     assert (
         "Pin: release n=sid\\nPin-Priority: 1\\n" in stage
     ), "the unstable source must be pinned at priority 1 so nothing is taken from it implicitly"

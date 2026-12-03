@@ -540,6 +540,11 @@ ci-sympy = ["sympy"]
 ci-web = ["httpx", "fastapi", "uvicorn"]
 ci-locust = ["locust>=2.31.0"]
 ci-yaml = ["packaging>=24.0", "pyyaml>=6.0"]
+# Atheris: the coverage-guided fuzzing engine for tests/fuzz/atheris_cap_parser.py
+# (.github/workflows/fuzz.yml).
+# 3.1.0 ships wheels only for CPython 3.12-3.14 on Linux x86_64 and no sdist, so the
+# marker stops at 3.14; without the cap any relock fails on the lock's >= 3.15 split.
+ci-fuzz = ["atheris==3.1.0; python_version >= '3.12' and python_version < '3.15' and sys_platform == 'linux' and platform_machine == 'x86_64'"]
 
 [tool.uv]
 # The universal lock covers the platforms the declared stack ships wheels
@@ -564,16 +569,22 @@ ci-yaml = ["packaging>=24.0", "pyyaml>=6.0"]
 # Emscripten (Pyodide) is excluded for the same reason. Nothing in the stack
 # targets it, but ``sys_platform != 'darwin'`` alone admits it, and httpx2
 # carries an emscripten-only dependency (httpx2-jsfetch), so the lock grew an
-# emscripten fork. torch ships no emscripten wheel. uv 0.11.32, which writes
+# emscripten fork. torch ships no emscripten wheel. uv 0.11.32, which wrote
 # this lock, tolerated that fork; Dependabot's bundled uv (0.13.7 on
 # 2026-11-09) does not, and all seven of that week's updates failed with
 # "No solution found when resolving dependencies for split (markers:
 # python_full_version >= '3.15' and sys_platform == 'emscripten')". The
 # replay ran only under 0.11.32 and so passed the day before; it now runs
 # under both (.github/workflows/dependabot-replay.yml).
+#
+# PyPy is excluded on the same grounds. torch (the [ml] and [all] core) ships
+# no PyPy wheel, and CI and the image run CPython only. cryptography 51.0.0
+# (2026-11) began splitting the lock on platform_python_implementation, and
+# the PyPy fork had no solution under uv 0.13.7 or 0.13.9 ("torch>=2.2.0 has no
+# compatible wheels"), so Dependabot could not update cryptography at all.
 environments = [
-    "sys_platform != 'darwin' and sys_platform != 'emscripten'",
-    "sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "sys_platform != 'darwin' and sys_platform != 'emscripten' and platform_python_implementation == 'CPython'",
+    "sys_platform == 'darwin' and platform_machine == 'arm64' and platform_python_implementation == 'CPython'",
 ]
 # uv resolves one version per package across every Python the lock covers
 # where it can. TensorFlow (installable only below 3.14, see the [face] and
@@ -800,6 +811,10 @@ module = [
     # PyOD (optional [benchmark] extra) ships no py.typed marker; only the
     # lazy imports inside comparison/pyod_integration.py touch it.
     "pyod.*",
+    # Atheris (ci-fuzz group, Linux x86_64 only) ships no py.typed marker; only
+    # the fuzz harness tests/fuzz/atheris_cap_parser.py imports it.
+    "atheris",
+    "atheris.*",
     "stumpy.*",
     "nixtla.*",
     "chronos.*",
