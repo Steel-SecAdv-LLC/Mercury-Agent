@@ -13,6 +13,7 @@ scanned.
 
 from __future__ import annotations
 
+import ast
 import importlib.util
 import re
 import ssl
@@ -70,6 +71,7 @@ def test_the_smoke_passes_on_this_environment_with_every_client() -> None:
     assert result.returncode == 0, result.stdout + result.stderr
     assert "handshake: TLSv1.3" in result.stdout
     assert "untrusted certificate refused:" in result.stdout
+    assert "tls 1.2 downgrade refused:" in result.stdout
     for name in ("urllib", *module.SUPPORTED_CLIENTS):
         assert f"https fetch ok: {name}" in result.stdout
     assert result.stdout.rstrip().endswith("TLS smoke passed")
@@ -96,6 +98,31 @@ def test_the_loaded_version_is_read_from_the_version_string() -> None:
     assert module.openssl_version()[:3] == reported
     with pytest.raises(ValueError, match="not an OpenSSL version"):
         module._parse_version("3.x")
+
+
+def test_every_tls_context_is_made_by_a_helper_that_requires_tls_1_3() -> None:
+    """No context may allow TLS 1.0/1.1 (CodeQL py/insecure-protocol, PR #420).
+
+    ``ssl.SSLContext`` and ``ssl.create_default_context`` leave the minimum
+    protocol version to the build's defaults. Every context in the script comes
+    from one of two helpers, and each helper sets TLS 1.3 before returning.
+    """
+    tree = ast.parse(_SCRIPT.read_text(encoding="utf-8"))
+    makers: dict[str, list[str]] = {}
+    for function in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+        for call in [n for n in ast.walk(function) if isinstance(n, ast.Call)]:
+            name = ast.unparse(call.func)
+            if name in {"ssl.SSLContext", "ssl.create_default_context"}:
+                makers.setdefault(function.name, []).append(name)
+    assert makers == {
+        "_server_context": ["ssl.SSLContext"],
+        "_client_context": ["ssl.create_default_context"],
+    }, makers
+    module = _module()
+    assert module._client_context(None).minimum_version == ssl.TLSVersion.TLSv1_3
+    for helper in ("_server_context", "_client_context"):
+        source = ast.unparse(next(n for n in ast.walk(tree) if getattr(n, "name", "") == helper))
+        assert "context.minimum_version = ssl.TLSVersion.TLSv1_3" in source, helper
 
 
 def test_docker_build_runs_the_smoke_in_the_built_image_before_the_scan() -> None:

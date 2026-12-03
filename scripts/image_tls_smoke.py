@@ -14,6 +14,8 @@ the image without ever running it:
 * a TLS server and a verifying client complete a TLS 1.3 handshake and
   exchange data over HTTPS;
 * a client that does not trust the server's certificate is refused;
+* a client that offers at most TLS 1.2 is refused (every context here sets
+  TLS 1.3 as its minimum, so no older protocol is ever allowed);
 * each ``--require-client`` library fetches the same page over HTTPS with
   verification on, so the HTTP stacks the image ships are exercised too.
 
@@ -124,18 +126,35 @@ class _QuietServer(http.server.ThreadingHTTPServer):
         """A refused handshake is an expected outcome here, not a server error."""
 
 
+def _server_context(cert: Path, key: Path) -> ssl.SSLContext:
+    """The only server context this script makes: TLS 1.3 and nothing older."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(str(cert), str(key))
+    return context
+
+
+def _client_context(cafile: Path | None) -> ssl.SSLContext:
+    """The only verifying client context this script makes: TLS 1.3 and nothing older.
+
+    Args:
+        cafile: Certificate to trust, or ``None`` for the default trust store.
+    """
+    context = ssl.create_default_context(cafile=None if cafile is None else str(cafile))
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    return context
+
+
 def _serve(cert: Path, key: Path) -> tuple[_QuietServer, int]:
     server = _QuietServer(("127.0.0.1", 0), _Handler)
-    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    context.load_cert_chain(str(cert), str(key))
-    server.socket = context.wrap_socket(server.socket, server_side=True)
+    server.socket = _server_context(cert, key).wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server, server.server_address[1]
 
 
 def _check_handshake(port: int, cert: Path) -> str:
     """Complete a verifying handshake and return a description of it."""
-    context = ssl.create_default_context(cafile=str(cert))
+    context = _client_context(cert)
     with (
         socket.create_connection(("127.0.0.1", port), timeout=_TIMEOUT_S) as raw,
         context.wrap_socket(raw, server_hostname="localhost") as tls,
@@ -148,7 +167,7 @@ def _check_handshake(port: int, cert: Path) -> str:
 
 def _check_untrusted_is_refused(port: int) -> str:
     """A client with the default trust store must refuse the self-signed server."""
-    context = ssl.create_default_context()
+    context = _client_context(None)
     try:
         with (
             socket.create_connection(("127.0.0.1", port), timeout=_TIMEOUT_S) as raw,
@@ -160,8 +179,24 @@ def _check_untrusted_is_refused(port: int) -> str:
     raise RuntimeError("an untrusted certificate was accepted")
 
 
+def _check_downgrade_is_refused(port: int, cert: Path) -> str:
+    """A client that offers at most TLS 1.2 must be refused by the server."""
+    context = _client_context(cert)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.maximum_version = ssl.TLSVersion.TLSv1_2
+    try:
+        with (
+            socket.create_connection(("127.0.0.1", port), timeout=_TIMEOUT_S) as raw,
+            context.wrap_socket(raw, server_hostname="localhost"),
+        ):
+            pass
+    except ssl.SSLError as exc:
+        return str(exc.reason)
+    raise RuntimeError("the server accepted a TLS 1.2 handshake")
+
+
 def _fetch_stdlib(url: str, cert: Path) -> bytes:
-    context = ssl.create_default_context(cafile=str(cert))
+    context = _client_context(cert)
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=context)
     )
@@ -177,11 +212,11 @@ def _fetch_with(client: str, url: str, cert: Path) -> bytes:
         session.trust_env = False
         return bytes(session.get(url, verify=str(cert), timeout=_TIMEOUT_S).content)
     if client == "httpx":
-        context = ssl.create_default_context(cafile=str(cert))
+        context = _client_context(cert)
         with module.Client(verify=context, trust_env=False, timeout=_TIMEOUT_S) as http:
             return bytes(http.get(url).content)
     if client == "aiohttp":
-        context = ssl.create_default_context(cafile=str(cert))
+        context = _client_context(cert)
 
         async def fetch() -> bytes:
             timeout = module.ClientTimeout(total=_TIMEOUT_S)
@@ -222,6 +257,7 @@ def run(min_openssl: tuple[int, ...], clients: list[str]) -> list[str]:
             url = f"https://localhost:{port}/"
             lines.append(f"handshake: {_check_handshake(port, cert)}")
             lines.append(f"untrusted certificate refused: {_check_untrusted_is_refused(port)}")
+            lines.append(f"tls 1.2 downgrade refused: {_check_downgrade_is_refused(port, cert)}")
             for name, fetch in [("urllib", _fetch_stdlib)] + [
                 (client, lambda u, c, client=client: _fetch_with(client, u, c))
                 for client in clients
