@@ -70,3 +70,31 @@ def test_every_seed_satisfies_the_contract_the_harness_checks() -> None:
         document = seed.read_bytes().decode("utf-8", errors="replace")
         assert isinstance(parse_cap(document), dict), seed.name
         assert isinstance(CAPAlertGenerator.validate_cap_xml(document), bool)
+
+
+def test_the_ci_fuzz_marker_admits_only_pythons_atheris_ships_wheels_for() -> None:
+    """Atheris publishes wheels only (no sdist), for a fixed set of CPythons.
+
+    uv.lock covers every Python from the project floor up. A marker that admits
+    a Python with no Atheris wheel leaves that lock fork unsolvable, which does
+    not show in ``uv lock --check`` (the lock is reused) but fails every
+    relock: Dependabot's updates and the dependency replay.
+    """
+    from packaging.markers import Marker
+    from packaging.requirements import Requirement
+
+    pyproject = tomllib.loads((_REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    (spec,) = (s for s in pyproject["dependency-groups"]["ci-fuzz"] if s.startswith("atheris"))
+    marker = Requirement(spec).marker
+    assert marker is not None
+    lock = tomllib.loads((_REPO / "uv.lock").read_text(encoding="utf-8"))
+    (atheris,) = (p for p in lock["package"] if p["name"] == "atheris")
+    assert "sdist" not in atheris, "Atheris gained an sdist; revisit the marker's upper bound"
+    tags = {wheel["url"].rsplit("/", 1)[-1].split("-")[2] for wheel in atheris.get("wheels", [])}
+    env = {"sys_platform": "linux", "platform_machine": "x86_64"}
+    for minor in range(11, 20):
+        admitted = Marker(str(marker)).evaluate(
+            {**env, "python_version": f"3.{minor}", "python_full_version": f"3.{minor}.0"}
+        )
+        if admitted:
+            assert f"cp3{minor}" in tags, f"marker admits Python 3.{minor} but no cp3{minor} wheel"

@@ -387,12 +387,32 @@ def test_the_lock_excludes_the_emscripten_fork() -> None:
     """
     pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     environments = pyproject["tool"]["uv"]["environments"]
-    assert "sys_platform != 'darwin' and sys_platform != 'emscripten'" in environments
+    assert (
+        "sys_platform != 'darwin' and sys_platform != 'emscripten'"
+        " and platform_python_implementation == 'CPython'"
+    ) in environments
     assert all("emscripten" not in env or "!= 'emscripten'" in env for env in environments)
     lock = tomllib.loads((REPO / "uv.lock").read_text(encoding="utf-8"))
     assert "httpx2-jsfetch" not in {package["name"] for package in lock["package"]}
     markers = [m for m in lock.get("resolution-markers", []) if "emscripten" in m]
     assert all("sys_platform == 'emscripten'" not in m for m in markers), markers
+
+
+def test_the_lock_excludes_the_pypy_fork() -> None:
+    """Every declared environment is CPython, and no lock fork targets PyPy.
+
+    cryptography 51.0.0 split the lock on ``platform_python_implementation``;
+    torch ships no PyPy wheel, so the PyPy fork had no solution under uv 0.13.7
+    or 0.13.9 and Dependabot could not update cryptography. CI and the image run
+    CPython only.
+    """
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
+    environments = pyproject["tool"]["uv"]["environments"]
+    assert environments
+    assert all("platform_python_implementation == 'CPython'" in env for env in environments)
+    lock = tomllib.loads((REPO / "uv.lock").read_text(encoding="utf-8"))
+    forks = [*lock.get("resolution-markers", []), *lock.get("supported-markers", [])]
+    assert forks and all("== 'PyPy'" not in marker for marker in forks), forks
 
 
 def test_groups_take_members_in_order_and_by_update_type() -> None:
@@ -475,7 +495,10 @@ def test_lock_excludes_the_intel_macos_fork() -> None:
     environments = lock.get("supported-markers", [])
     pyproject = tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))
     declared = pyproject["tool"]["uv"]["environments"]
-    assert "sys_platform == 'darwin' and platform_machine == 'arm64'" in declared
+    assert (
+        "sys_platform == 'darwin' and platform_machine == 'arm64'"
+        " and platform_python_implementation == 'CPython'"
+    ) in declared
     assert environments, "uv.lock does not record the declared environments"
     versions: dict[str, set[str]] = {}
     for package in lock["package"]:
