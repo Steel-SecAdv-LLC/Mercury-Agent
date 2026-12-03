@@ -2125,6 +2125,28 @@ jobs:
           cache-to: type=gha,mode=max
           load: true
 
+      - name: Prove TLS works in the built image
+        # The image replaces trixie's OpenSSL with Debian's fixed build (see
+        # the Dockerfile's FIXED IN PLACE notes). The build proves the package
+        # version; this runs the image itself, which no job did before, and
+        # proves the swapped library works for what the image uses it for: a
+        # verified TLS 1.3 handshake, refusal of an untrusted certificate, and
+        # an HTTPS fetch with each HTTP client the image ships. The version
+        # floor is read from the Dockerfile so the two cannot drift. Loopback
+        # only, so networking is off.
+        env:
+          IMAGE: mercury-agent:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          floor="$(sed -n 's/^ARG OPENSSL_FIXED_VERSION=\([0-9.]*\)-.*$/\1/p' Dockerfile)"
+          test -n "${floor}"
+          docker run --rm -i --network none --entrypoint python "${IMAGE}" - \
+            --min-openssl "${floor}" \
+            --require-client requests \
+            --require-client httpx \
+            --require-client aiohttp \
+            < scripts/image_tls_smoke.py
+
       - name: Reclaim disk before Trivy scan
         # The buildx GHA cache export above leaves a sizable copy of the
         # image layers in the buildx builder cache on `/`, on top of the

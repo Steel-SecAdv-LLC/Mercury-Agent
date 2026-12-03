@@ -362,7 +362,10 @@ RUN apt-get update && \
 
 # Prove the fixed-in-place builds are what the image carries, both in dpkg's
 # record (what Trivy reads) and in the libraries CPython actually loads, and
-# that no unstable source survived the layer above.
+# that no unstable source survived the layer above. OpenSSL 3.6's openssl.cnf
+# also reads every snippet in /etc/ssl/openssl.cnf.d; the directory must be
+# empty, so no snippet can activate another provider or change the defaults.
+# The Docker Build job then runs scripts/image_tls_smoke.py in the built image.
 RUN test "$(dpkg-query -W -f='${Version}' zlib1g)" = "${ZLIB1G_FIXED_VERSION}" && \
     test "$(dpkg-query -W -f='${Version}' libsqlite3-0)" = "${LIBSQLITE3_FIXED_VERSION}" && \
     test "$(dpkg-query -W -f='${Version}' libacl1)" = "${LIBACL1_FIXED_VERSION}" && \
@@ -374,6 +377,8 @@ RUN test "$(dpkg-query -W -f='${Version}' zlib1g)" = "${ZLIB1G_FIXED_VERSION}" &
     dpkg --audit && \
     test ! -e /etc/apt/sources.list.d/debian-fixed-in-place.list && \
     test ! -e /etc/apt/preferences.d/debian-fixed-in-place && \
+    test -d /etc/ssl/openssl.cnf.d && \
+    test -z "$(find /etc/ssl/openssl.cnf.d -mindepth 1 -print -quit)" && \
     /usr/local/bin/python -c "import hashlib, sqlite3, ssl, zlib; \
 assert sqlite3.sqlite_version_info >= (3, 54, 0), sqlite3.sqlite_version; \
 assert tuple(int(p) for p in zlib.ZLIB_RUNTIME_VERSION.split('.')[:3]) >= (1, 3, 2), zlib.ZLIB_RUNTIME_VERSION; \
