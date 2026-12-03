@@ -210,6 +210,11 @@ ARG ZLIB1G_FIXED_VERSION=1:1.3.dfsg+really1.3.2-4
 ARG LIBSQLITE3_FIXED_VERSION=3.54.1-2
 ARG LIBACL1_FIXED_VERSION=2.4.0-1
 ARG LIBSYSTEMD_FIXED_VERSION=262.2-1
+# OpenSSL's fixed build first reached unstable at a later snapshot, by which
+# time unstable's systemd had moved to 263~rc1, so one timestamp cannot carry
+# every pin. Each source stays pinned to its own fixed timestamp.
+ARG DEBIAN_OPENSSL_FIX_SNAPSHOT=20261203T023642Z
+ARG OPENSSL_FIXED_VERSION=3.6.5-2
 
 # Security labels
 LABEL maintainer="Steel Security Advisors LLC <steel.sa.llc@mercuryagent.global>"
@@ -269,8 +274,16 @@ RUN apt-get update && \
     #   libacl1 2.4.0-1                 -- CVE-2026-54369
     #   libsystemd0, libudev1 262.2-1   -- CVE-2026-16742
     # Each depends on libc6 alone (>= 2.38 at most; trixie ships 2.41) and
-    # keeps its soname, so the swap pulls nothing else from unstable
-    # ("5 upgraded, 0 newly installed"). ncurses and util-linux are NOT
+    # keeps its soname, so the swap pulls nothing else from unstable.
+    # FIXED IN PLACE (2026-12-03): OpenSSL, the same way. Debian trixie marks
+    # the QUIC flaws CVE-2026-124709 and CVE-2026-107494 <postponed> (the
+    # runtime links libssl through CPython's ssl/hashlib and apt, so the
+    # packages cannot be removed); unstable fixes both in 3.6.5-2:
+    #   libssl3t64, openssl, openssl-provider-legacy 3.6.5-2
+    # They depend on libc6 (>= 2.38), libzstd1 (>= 1.5.5) and zlib1g, all met
+    # by trixie, and keep the libssl.so.3 / libcrypto.so.3 sonames (OpenSSL
+    # 3.x is ABI-stable), so the swap again pulls nothing else from unstable
+    # ("8 upgraded, 0 newly installed"). ncurses and util-linux are NOT
     # swapped: their fixed builds need libc6 >= 2.42, i.e. a different glibc,
     # so they stay in the .trivyignore ledger.
     #   * Source: snapshot.debian.org at one fixed timestamp, so the input never
@@ -292,6 +305,8 @@ RUN apt-get update && \
     # next layer proves the installed versions.
     echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_FIX_SNAPSHOT}/ sid main" \
         > /etc/apt/sources.list.d/debian-fixed-in-place.list && \
+    echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg check-valid-until=no] http://snapshot.debian.org/archive/debian/${DEBIAN_OPENSSL_FIX_SNAPSHOT}/ sid main" \
+        >> /etc/apt/sources.list.d/debian-fixed-in-place.list && \
     printf 'Package: *\nPin: release n=sid\nPin-Priority: 1\n' \
         > /etc/apt/preferences.d/debian-fixed-in-place && \
     apt-get update && \
@@ -300,7 +315,10 @@ RUN apt-get update && \
         "libsqlite3-0=${LIBSQLITE3_FIXED_VERSION}" \
         "libacl1=${LIBACL1_FIXED_VERSION}" \
         "libsystemd0=${LIBSYSTEMD_FIXED_VERSION}" \
-        "libudev1=${LIBSYSTEMD_FIXED_VERSION}" && \
+        "libudev1=${LIBSYSTEMD_FIXED_VERSION}" \
+        "libssl3t64=${OPENSSL_FIXED_VERSION}" \
+        "openssl=${OPENSSL_FIXED_VERSION}" \
+        "openssl-provider-legacy=${OPENSSL_FIXED_VERSION}" && \
     rm -f /etc/apt/sources.list.d/debian-fixed-in-place.list \
         /etc/apt/preferences.d/debian-fixed-in-place && \
     # Attack-surface reduction: ELIMINATE perl-base rather than accept its CVEs.
@@ -350,13 +368,19 @@ RUN test "$(dpkg-query -W -f='${Version}' zlib1g)" = "${ZLIB1G_FIXED_VERSION}" &
     test "$(dpkg-query -W -f='${Version}' libacl1)" = "${LIBACL1_FIXED_VERSION}" && \
     test "$(dpkg-query -W -f='${Version}' libsystemd0)" = "${LIBSYSTEMD_FIXED_VERSION}" && \
     test "$(dpkg-query -W -f='${Version}' libudev1)" = "${LIBSYSTEMD_FIXED_VERSION}" && \
+    test "$(dpkg-query -W -f='${Version}' libssl3t64)" = "${OPENSSL_FIXED_VERSION}" && \
+    test "$(dpkg-query -W -f='${Version}' openssl)" = "${OPENSSL_FIXED_VERSION}" && \
+    test "$(dpkg-query -W -f='${Version}' openssl-provider-legacy)" = "${OPENSSL_FIXED_VERSION}" && \
     dpkg --audit && \
     test ! -e /etc/apt/sources.list.d/debian-fixed-in-place.list && \
     test ! -e /etc/apt/preferences.d/debian-fixed-in-place && \
-    /usr/local/bin/python -c "import sqlite3, zlib; \
+    /usr/local/bin/python -c "import hashlib, sqlite3, ssl, zlib; \
 assert sqlite3.sqlite_version_info >= (3, 54, 0), sqlite3.sqlite_version; \
 assert tuple(int(p) for p in zlib.ZLIB_RUNTIME_VERSION.split('.')[:3]) >= (1, 3, 2), zlib.ZLIB_RUNTIME_VERSION; \
-print('fixed in place: sqlite', sqlite3.sqlite_version, 'zlib', zlib.ZLIB_RUNTIME_VERSION)"
+assert tuple(int(p) for p in ssl.OPENSSL_VERSION.split()[1].split('.')[:3]) >= (3, 6, 5), ssl.OPENSSL_VERSION; \
+assert hashlib.sha256(b'abc').hexdigest().startswith('ba7816bf'), 'libcrypto sha256'; \
+assert ssl.create_default_context().verify_mode == ssl.CERT_REQUIRED; \
+print('fixed in place: sqlite', sqlite3.sqlite_version, 'zlib', zlib.ZLIB_RUNTIME_VERSION, ssl.OPENSSL_VERSION)"
 
 # Security hardening: strip setuid/setgid bits from all binaries.
 # This replaces the previous "apt-get purge login passwd" approach which
