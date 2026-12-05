@@ -1,2 +1,2 @@
 # The installer that exports uv.lock (hash-locked) for each lane.
-uv==0.13.9
+uv==0.13.10
