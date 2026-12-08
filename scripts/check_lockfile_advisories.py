@@ -29,12 +29,12 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import re
 import subprocess
 import sys
 import tomllib
-import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -220,7 +220,11 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         findings = audit(pins, _http)
-    except (urllib.error.URLError, TimeoutError, ValueError, KeyError) as exc:
+    except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
+        # OSError covers a refused or reset connection, a timeout and urllib's
+        # URLError/HTTPError, whether it happens on connect or while the body
+        # is read; HTTPException covers a truncated body. Uncaught, either
+        # would end the run with a traceback and exit 1, the code for a finding.
         print(f"check_lockfile_advisories: OSV lookup failed: {exc!r}", file=sys.stderr)
         return 2
 

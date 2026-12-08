@@ -12,6 +12,7 @@ fixes that close the Rust gap.
 
 from __future__ import annotations
 
+import http.client
 import importlib.util
 import json
 import re
@@ -253,13 +254,25 @@ def test_main_passes_when_osv_knows_nothing(
     assert "no known advisory in 1 pins" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [
+        urllib.error.URLError("no route to api.osv.dev"),
+        ConnectionResetError("reset while the response body was read"),
+        TimeoutError("read timed out"),
+        http.client.IncompleteRead(b"{"),
+        json.JSONDecodeError("truncated", "{", 1),
+    ],
+    ids=lambda exc: type(exc).__name__,
+)
 def test_main_fails_closed_when_the_lookup_cannot_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    failure: Exception, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """Exit 2, never a traceback: Python's own exit code for one is 1, a finding."""
     root = _repo(tmp_path, monkeypatch)
 
     def down(*_: object) -> dict[str, Any]:
-        raise urllib.error.URLError("no route to api.osv.dev")
+        raise failure
 
     monkeypatch.setattr(gate, "_http", down)
     assert gate.main(["--root", str(root)]) == 2
