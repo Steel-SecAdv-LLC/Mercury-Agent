@@ -1,4 +1,4 @@
-# uv-compile-args: --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu --emit-index-url --python-platform x86_64-manylinux_2_28 --python-version 3.12 --no-emit-package setuptools
+# uv-compile-args: --index-url https://pypi.org/simple --extra-index-url https://download.pytorch.org/whl/cpu --emit-index-url --python-platform x86_64-manylinux_2_28 --python-version 3.12 --no-emit-package setuptools --index-strategy unsafe-first-match
 # Compiled for the verifiers lane's interpreter (Python 3.12 on x86_64 Linux,
 # .github/workflows/verifiers.yml): for one platform uv emits hashes only for
 # the wheels that interpreter can install, so a file compiled for another
@@ -12,3 +12,12 @@
 # PyPI torch is 2.15.0); bump these when it publishes the locked release.
 torch==2.14.0+cpu
 torchvision==0.29.0+cpu
+# filelock is torch's dependency and is named here only to floor it. The CPU
+# index mirrors it too, and its newest (4.2.4) carries 30 advisories fixed in
+# 4.3.0 (CVE-2026-144333 and 29 more; Dependabot alerts 56, 58, 59, 62). uv's
+# default strategy stops at the first index that lists a package, so it kept
+# 4.2.4 and Dependabot's own update could not resolve this file at all.
+# ``unsafe-first-match`` moves on to PyPI when that index has no release the
+# floor admits; every other pin still comes from the index it came from, and
+# the install stays hash-verified.
+filelock>=4.3.0
