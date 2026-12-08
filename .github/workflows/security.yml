@@ -166,6 +166,16 @@ jobs:
         done
         exit "${fail}"
 
+    - name: Audit every lockfile against OSV
+      # OpenSSF Scorecard's Vulnerabilities check reads every lockfile on
+      # main through OSV and reports after the merge. pip-audit above covers
+      # the Python pins; nothing covered rust_crypto/Cargo.lock or the browser
+      # tests' package-lock.json, and Scorecard reported two serde_json
+      # advisories there (RUSTSEC-2026-0649, -0650; 2026-12-08). This asks OSV
+      # about every pin in every tracked lockfile. BLOCKING, no ignore list:
+      # exit 1 is a finding, exit 2 is a lookup that could not complete.
+      run: python scripts/check_lockfile_advisories.py
+
     - name: Run Bandit security scan
       # Bandit scans application source for common security
       # anti-patterns at MEDIUM severity and above.  BLOCKING —

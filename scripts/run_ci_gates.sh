@@ -103,6 +103,9 @@ run_gate "uv.lock downgrades vs origin/main (ci.yml: check_lock_downgrades)" \
 run_gate "Dependabot uv replay (ci.yml: simulate_dependabot_uv; needs PyPI)" \
   python scripts/simulate_dependabot_uv.py
 
+run_gate "lockfile advisories (security.yml: check_lockfile_advisories; needs api.osv.dev)" \
+  python scripts/check_lockfile_advisories.py
+
 run_gate "workflow hardening checks (ci.yml: check_workflow_hardening)" \
   python scripts/check_workflow_hardening.py
 
@@ -230,6 +233,7 @@ if [[ "${FAST}" -eq 0 ]]; then
     scripts/check_dependency_licenses.py \
     scripts/record_gdacs_fixtures.py \
     scripts/check_lock_downgrades.py \
+    scripts/check_lockfile_advisories.py \
     scripts/simulate_dependabot_uv.py \
     scripts/measure_skip_ledger.py \
     scripts/api_boot_smoke.py \

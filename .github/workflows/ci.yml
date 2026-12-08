@@ -16,9 +16,13 @@ concurrency:
 
 on:
   push:
-    # steel/** is this repository's working-branch convention (steel/version-*,
-    # steel/maint-*): without it those branches got zero CI until a PR opened.
-    branches: [main, develop, feature/*, steel/**]
+    # steel/** (this repository's working-branch convention) is not listed: a
+    # steel/ branch with an open pull request ran every lane twice per commit,
+    # once for the push and once for the pull request, and the two runs are in
+    # different concurrency groups so neither cancelled the other. The pull
+    # request run is the one the ruleset reads. For a steel/ branch that has
+    # no pull request yet, start a run with workflow_dispatch below.
+    branches: [main, develop, feature/*]
   pull_request:
     branches: [main, develop]
   workflow_dispatch:
@@ -863,6 +867,7 @@ jobs:
             scripts/check_dependency_licenses.py \
             scripts/record_gdacs_fixtures.py \
             scripts/check_lock_downgrades.py \
+            scripts/check_lockfile_advisories.py \
             scripts/simulate_dependabot_uv.py \
             scripts/measure_skip_ledger.py \
             scripts/api_boot_smoke.py \
