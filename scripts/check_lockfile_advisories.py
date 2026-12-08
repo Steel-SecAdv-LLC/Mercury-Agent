@@ -17,9 +17,10 @@ and exits non-zero on the first run that finds one, so a vulnerable pin fails
 the pull request that carries it (or the first pull request after the advisory
 is published) instead of scoring 0 afterwards.
 
-It needs the network (``api.osv.dev``). A lookup that cannot complete exits 2:
-an audit that did not run must not look like a clean one. Pure stdlib, so the
-lane installs nothing to run it.
+It needs the network (``api.osv.dev``). A lockfile that cannot be parsed or a
+lookup that cannot complete exits 2: an audit that did not run must look like
+neither a clean one (0) nor a finding (1). Pure stdlib, so the lane installs
+nothing to run it.
 
 Usage::
 
@@ -45,6 +46,21 @@ REPO = Path(__file__).resolve().parent.parent
 OSV_API = "https://api.osv.dev/v1"
 #: OSV accepts at most 1000 queries per batch request.
 BATCH = 500
+
+#: Everything that means the audit did not run: an unreadable or malformed
+#: lockfile, ``git ls-files`` failing, a refused, reset or timed-out connection
+#: (``OSError`` is the base of urllib's ``URLError`` and ``HTTPError``), a
+#: truncated body, or an answer that is not the shape OSV documents. Uncaught,
+#: any of them ends the run with a traceback and exit 1, the code for a finding.
+CANNOT_RUN: tuple[type[Exception], ...] = (
+    OSError,
+    subprocess.SubprocessError,
+    http.client.HTTPException,
+    ValueError,
+    LookupError,
+    TypeError,
+    AttributeError,
+)
 
 #: ``(method, url, body) -> decoded JSON``; replaced in the tests.
 Transport = Callable[[str, str, "dict[str, Any] | None"], "dict[str, Any]"]
@@ -102,7 +118,9 @@ def package_lock_pins(text: str, source: str) -> list[Pin]:
     """Every installed package in an npm ``package-lock.json`` (lockfile v2 and v3)."""
     pins = []
     for path, meta in json.loads(text).get("packages", {}).items():
-        if path and "version" in meta and not meta.get("link"):
+        # ``meta.get`` first: an entry that is not an object raises here rather
+        # than being skipped by a substring test against a string.
+        if path and not meta.get("link") and "version" in meta:
             pins.append(Pin(source, "npm", path.rpartition("node_modules/")[2], meta["version"]))
     return pins
 
@@ -213,18 +231,18 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=REPO, help="repository root")
     args = parser.parse_args(argv)
 
-    pins = collect(args.root, tracked_files(args.root))
+    try:
+        pins = collect(args.root, tracked_files(args.root))
+    except CANNOT_RUN as exc:
+        print(f"check_lockfile_advisories: cannot read the lockfiles: {exc!r}", file=sys.stderr)
+        return 2
     sources = sorted({pin.source for pin in pins})
     if not pins:
         print("check_lockfile_advisories: no lockfile found; refusing to pass", file=sys.stderr)
         return 2
     try:
         findings = audit(pins, _http)
-    except (OSError, http.client.HTTPException, ValueError, KeyError) as exc:
-        # OSError covers a refused or reset connection, a timeout and urllib's
-        # URLError/HTTPError, whether it happens on connect or while the body
-        # is read; HTTPException covers a truncated body. Uncaught, either
-        # would end the run with a traceback and exit 1, the code for a finding.
+    except CANNOT_RUN as exc:
         print(f"check_lockfile_advisories: OSV lookup failed: {exc!r}", file=sys.stderr)
         return 2
 

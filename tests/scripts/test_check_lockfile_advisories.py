@@ -278,6 +278,74 @@ def test_main_fails_closed_when_the_lookup_cannot_run(
     assert gate.main(["--root", str(root)]) == 2
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {},
+        {"results": None},
+        {"results": ["not an object"]},
+        {"results": [{"vulns": [{"no": "id"}]}]},
+    ],
+    ids=["no-results", "null-results", "non-object-result", "advisory-without-id"],
+)
+def test_main_fails_closed_on_an_answer_that_is_not_osvs_shape(
+    answer: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path, monkeypatch)
+    monkeypatch.setattr(gate, "_http", lambda *_: answer)
+    assert gate.main(["--root", str(root)]) == 2
+
+
+@pytest.mark.parametrize(
+    ("rel", "content"),
+    [
+        ("uv.lock", "[[package]\nname = "),
+        (
+            "uv.lock",
+            '[[package]]\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n',
+        ),
+        ("rust_crypto/Cargo.lock", 'package = "not a table"\n'),
+        ("tests/api/browser/package-lock.json", '{"packages": '),
+        ("tests/api/browser/package-lock.json", '{"packages": ["not", "a", "mapping"]}'),
+        ("tests/api/browser/package-lock.json", '{"packages": {"node_modules/x": "1.0.0"}}'),
+        ("requirements/ci/audit.txt", None),
+    ],
+    ids=[
+        "uv-bad-toml",
+        "uv-package-without-name",
+        "cargo-package-not-a-table",
+        "npm-bad-json",
+        "npm-packages-not-a-mapping",
+        "npm-entry-not-an-object",
+        "tracked-but-missing",
+    ],
+)
+def test_main_fails_closed_on_a_lockfile_it_cannot_read(
+    rel: str,
+    content: str | None,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A malformed lockfile is an audit that did not run (2), not a finding (1)."""
+    if content is not None:
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_text(content, encoding="utf-8")
+    monkeypatch.setattr(gate, "tracked_files", lambda _root: [rel])
+    monkeypatch.setattr(gate, "_http", _Osv({}, {}))
+    assert gate.main(["--root", str(tmp_path)]) == 2
+    assert "cannot read the lockfiles" in capsys.readouterr().err
+
+
+def test_main_fails_closed_outside_a_git_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``git ls-files`` fails here; the real ``tracked_files`` is not replaced."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path.parent))
+    assert gate.main(["--root", str(tmp_path)]) == 2
+    assert "cannot read the lockfiles" in capsys.readouterr().err
+
+
 def test_main_refuses_to_pass_with_no_lockfile(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
