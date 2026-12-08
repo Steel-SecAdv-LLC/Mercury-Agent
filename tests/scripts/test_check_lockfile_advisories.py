@@ -16,6 +16,7 @@ import http.client
 import importlib.util
 import json
 import re
+import subprocess
 import sys
 import tomllib
 import urllib.error
@@ -77,6 +78,7 @@ PACKAGE_LOCK = json.dumps(
             "": {"name": "browser-tests", "version": "1.0.0"},
             "node_modules/playwright": {"version": "1.65.2"},
             "node_modules/playwright/node_modules/@scope/inner": {"version": "2.0.0"},
+            "node_modules/alias": {"name": "lodash", "version": "4.17.20"},
             "node_modules/linked": {"link": True, "resolved": "packages/local"},
             "packages/local": {"name": "local", "version": "0.0.1"},
         },
@@ -111,6 +113,14 @@ def test_requirements_strip_local_labels_markers_and_hashes() -> None:
     assert {p.ecosystem for p in pins} == {"PyPI"}
 
 
+def test_pypi_names_are_normalised_and_local_labels_dropped_in_both_formats() -> None:
+    lock = UV_LOCK.replace('"filelock"', '"File_Lock"').replace('"4.2.6"', '"4.2.6+cpu"')
+    assert gate.uv_lock_pins(lock, "uv.lock") == [gate.Pin("uv.lock", "PyPI", "file-lock", "4.2.6")]
+    assert gate.requirements_pins("Flask_Cors==6.0.0+local\n", "r.txt") == [
+        gate.Pin("r.txt", "PyPI", "flask-cors", "6.0.0")
+    ]
+
+
 def test_requirements_take_a_pin_with_extras() -> None:
     pins = gate.requirements_pins("uvicorn[standard]==0.56.0\n", "requirements/ci/x.txt")
     assert [(p.name, p.version) for p in pins] == [("uvicorn", "0.56.0")]
@@ -137,7 +147,14 @@ def test_package_lock_names_nested_and_scoped_packages() -> None:
     assert [(p.name, p.version) for p in pins] == [
         ("playwright", "1.65.2"),
         ("@scope/inner", "2.0.0"),
+        # Installed as ``alias``; the registry package, and the advisory, is lodash.
+        ("lodash", "4.17.20"),
     ]
+
+
+def test_cargo_lock_takes_a_sparse_registry_crate() -> None:
+    lock = CARGO_LOCK.replace("registry+https://github.com/rust-lang", "sparse+https://index")
+    assert [p.name for p in gate.cargo_lock_pins(lock, "Cargo.lock")] == ["serde_json"]
 
 
 def test_package_lock_v1_is_refused_not_read_as_empty() -> None:
@@ -166,6 +183,9 @@ def test_collect_dispatches_on_the_file_name(tmp_path: Path) -> None:
         "tests/api/browser/package-lock.json": PACKAGE_LOCK,
         "requirements/ci/torch-cpu.txt": REQUIREMENTS,
         "docs/notes.txt": "filelock==4.2.4\n",
+        "docs/requirements.txt": "sphinx==9.0.0\n",
+        "services/api/requirements/prod.txt": "uvicorn==0.56.0\n",
+        "requirements-dev.txt": "pytest==9.0.0\n",
         "README.md": "serde_json==1.0.150\n",
     }
     for rel, text in files.items():
@@ -177,6 +197,9 @@ def test_collect_dispatches_on_the_file_name(tmp_path: Path) -> None:
         "rust_crypto/Cargo.lock",
         "tests/api/browser/package-lock.json",
         "requirements/ci/torch-cpu.txt",
+        "docs/requirements.txt",
+        "services/api/requirements/prod.txt",
+        "requirements-dev.txt",
     }
 
 
@@ -393,6 +416,17 @@ def test_main_fails_closed_on_a_lockfile_it_cannot_read(
     monkeypatch.setattr(gate, "_http", _Osv({}, {}))
     assert gate.main(["--root", str(root)]) == 2
     assert f"cannot read the lockfiles: {rel}: " in capsys.readouterr().err
+
+
+def test_tracked_files_keeps_a_path_git_would_quote(tmp_path: Path) -> None:
+    """Without ``-z`` git prints this path quoted and escaped, and no parser matches it."""
+    rel = "straße/uv.lock"
+    (tmp_path / rel).parent.mkdir()
+    (tmp_path / rel).write_text(UV_LOCK, encoding="utf-8")
+    for argv in (["init", "-q"], ["add", "."]):
+        subprocess.run(["git", "-C", str(tmp_path), *argv], check=True)
+    assert gate.tracked_files(tmp_path) == [rel]
+    assert [p.name for p in gate.collect(tmp_path, gate.tracked_files(tmp_path))] == ["filelock"]
 
 
 def test_main_fails_closed_outside_a_git_checkout(

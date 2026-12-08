@@ -86,6 +86,16 @@ class Finding:
     fixed: tuple[str, ...]
 
 
+def _pypi_pin(source: str, name: str, version: str) -> Pin:
+    """A PyPI pin as advisories name it.
+
+    The name is normalised (PEP 503: ``Flask_Cors`` is ``flask-cors``) and a
+    local version label (``2.14.0+cpu``) is dropped: advisories are filed
+    against the public release it was built from.
+    """
+    return Pin(source, "PyPI", re.sub(r"[-_.]+", "-", name).lower(), version.partition("+")[0])
+
+
 def _package_tables(text: str) -> list[dict[str, Any]]:
     """The ``[[package]]`` tables of a uv or Cargo lockfile.
 
@@ -104,7 +114,7 @@ def uv_lock_pins(text: str, source: str) -> list[Pin]:
     leave that package unaudited behind a passing run.
     """
     return [
-        Pin(source, "PyPI", pkg["name"], pkg["version"])
+        _pypi_pin(source, pkg["name"], pkg["version"])
         for pkg in _package_tables(text)
         if "registry" in pkg["source"]
     ]
@@ -118,9 +128,8 @@ _EXACT_PIN = re.compile(
 def requirements_pins(text: str, source: str) -> list[Pin]:
     """Every ``name==version`` requirement of a compiled requirements file.
 
-    A local version label (``2.14.0+cpu``) is dropped: advisories are filed
-    against the public release it was built from. A requirement that is not an
-    exact pin (a range, a wildcard, a URL) raises, because it cannot be audited.
+    A requirement that is not an exact pin (a range, a wildcard, a URL)
+    raises, because it names no version to audit.
     """
     pins = []
     for line in text.replace("\\\n", " ").splitlines():
@@ -130,16 +139,20 @@ def requirements_pins(text: str, source: str) -> list[Pin]:
         match = _EXACT_PIN.match(line)
         if match is None:
             raise ValueError(f"not an exact pin: {line.split()[0]!r}")
-        pins.append(Pin(source, "PyPI", match[1], match[2].split("+")[0]))
+        pins.append(_pypi_pin(source, match[1], match[2]))
     return pins
 
 
 def cargo_lock_pins(text: str, source: str) -> list[Pin]:
-    """Every crates.io package in a ``Cargo.lock`` (path and git crates have no advisories)."""
+    """Every registry package in a ``Cargo.lock`` (path and git crates have no advisories).
+
+    A registry source is ``registry+<index>`` or, over the sparse protocol,
+    ``sparse+<index>``.
+    """
     return [
         Pin(source, "crates.io", pkg["name"], pkg["version"])
         for pkg in _package_tables(text)
-        if str(pkg.get("source", "")).startswith("registry+")
+        if str(pkg.get("source", "")).startswith(("registry+", "sparse+"))
     ]
 
 
@@ -158,12 +171,19 @@ def package_lock_pins(text: str, source: str) -> list[Pin]:
         # a link entry points at one of those and carries no version of its own.
         if "node_modules/" not in path or meta.get("link"):
             continue
-        pins.append(Pin(source, "npm", path.rpartition("node_modules/")[2], meta["version"]))
+        # An alias (``npm install alias@npm:lodash``) is installed under the
+        # alias and records the registry name in ``name``; advisories use that.
+        name = meta.get("name") or path.rpartition("node_modules/")[2]
+        pins.append(Pin(source, "npm", name, meta["version"]))
     return pins
 
 
-#: Lockfile basename -> its parser. Compiled ``requirements/**/*.txt`` files are
-#: matched by path in :func:`collect`.
+#: A pip requirements file, wherever it is tracked: anything under a
+#: ``requirements/`` directory, or named ``requirements*.txt``.
+REQUIREMENTS_FILE = re.compile(r"(^|/)requirements(/.+|[^/]*)\.txt$")
+
+#: Lockfile basename -> its parser. Requirements files are matched by
+#: :data:`REQUIREMENTS_FILE` in :func:`collect`.
 PARSERS: dict[str, Callable[[str, str], list[Pin]]] = {
     "uv.lock": uv_lock_pins,
     "Cargo.lock": cargo_lock_pins,
@@ -179,14 +199,19 @@ UNSUPPORTED = frozenset(
 
 
 def tracked_files(root: Path) -> list[str]:
-    """Paths git tracks under ``root``; vendored and build trees are not tracked."""
-    out = subprocess.run(  # noqa: S603 - fixed argv, no shell
-        ["git", "-C", str(root), "ls-files"],  # noqa: S607 - git from PATH, as every lane has it
+    """Paths git tracks under ``root``; vendored and build trees are not tracked.
+
+    ``-z`` keeps a path with a non-ASCII character or a quote verbatim; without
+    it git quotes and escapes the path, and a lockfile in it matches no parser.
+    """
+    # S603: fixed argv, no shell. S607: git from PATH, as every lane has it.
+    out = subprocess.run(  # noqa: S603
+        ["git", "-C", str(root), "ls-files", "-z"],  # noqa: S607
         check=True,
         capture_output=True,
         text=True,
     )
-    return out.stdout.splitlines()
+    return [path for path in out.stdout.split("\0") if path]
 
 
 def collect(root: Path, files: Iterable[str]) -> list[Pin]:
@@ -201,7 +226,7 @@ def collect(root: Path, files: Iterable[str]) -> list[Pin]:
         if name in UNSUPPORTED:
             raise ValueError(f"{rel}: no parser for this lockfile; add one to PARSERS")
         parser = PARSERS.get(name)
-        if parser is None and rel.startswith("requirements/") and name.endswith(".txt"):
+        if parser is None and REQUIREMENTS_FILE.search(rel):
             parser = requirements_pins
         if parser is None:
             continue
