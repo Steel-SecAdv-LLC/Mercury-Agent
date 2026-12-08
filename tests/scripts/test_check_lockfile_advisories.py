@@ -365,6 +365,8 @@ def _urlopen(outcomes: list[Any], calls: list[str]) -> Any:
         outcome = outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
+        if isinstance(outcome, bytes):
+            return _Response(outcome)
         return _Response(json.dumps(outcome).encode())
 
     return fake
@@ -381,11 +383,12 @@ def _http_error(code: int) -> urllib.error.HTTPError:
         http.client.IncompleteRead(b"{"),
         _http_error(503),
         _http_error(429),
+        b'{"results": [',
     ],
-    ids=["reset", "truncated", "503", "429"],
+    ids=["reset", "incomplete-read", "503", "429", "body-cut-off-cleanly"],
 )
 def test_a_request_is_retried_past_a_transient_failure(
-    transient: Exception, monkeypatch: pytest.MonkeyPatch
+    transient: Exception | bytes, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     calls: list[str] = []
     monkeypatch.setattr(gate.time, "sleep", lambda _seconds: None)

@@ -304,7 +304,7 @@ def _read(path: Path) -> str:
 
 
 def _http(method: str, url: str, body: dict[str, Any] | None) -> dict[str, Any]:
-    """One OSV request, retried on a dropped connection, a 429 or a 5xx.
+    """One OSV request, retried on a dropped connection, a cut-off body, a 429 or a 5xx.
 
     The last failure is raised, and :func:`main` turns it into exit 2.
     """
@@ -319,7 +319,9 @@ def _http(method: str, url: str, body: dict[str, Any] | None) -> dict[str, Any]:
         except urllib.error.HTTPError as exc:
             if attempt == ATTEMPTS or (exc.code < 500 and exc.code != 429):
                 raise
-        except (OSError, http.client.HTTPException):
+        except (OSError, http.client.HTTPException, json.JSONDecodeError):
+            # JSONDecodeError: a body cut off by a connection that closed
+            # cleanly reads as complete and fails only when it is decoded.
             if attempt == ATTEMPTS:
                 raise
         else:
