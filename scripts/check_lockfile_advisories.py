@@ -35,7 +35,9 @@ import json
 import re
 import subprocess
 import sys
+import time
 import tomllib
+import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -46,6 +48,9 @@ REPO = Path(__file__).resolve().parent.parent
 OSV_API = "https://api.osv.dev/v1"
 #: OSV accepts at most 1000 queries per batch request.
 BATCH = 500
+#: Tries per request. This gate blocks every pull request on a third-party
+#: API, so one dropped connection or 5xx must not fail the lane.
+ATTEMPTS = 3
 
 #: Everything that means the audit did not run: an unreadable or malformed
 #: lockfile, ``git ls-files`` failing, a refused, reset or timed-out connection
@@ -74,6 +79,13 @@ class Pin:
     ecosystem: str
     name: str
     version: str
+
+    def __post_init__(self) -> None:
+        """Refuse a pin OSV cannot be asked about: it would match nothing and pass."""
+        for field in ("name", "version"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{field} is {value!r}, not a non-empty string")
 
 
 @dataclass(frozen=True)
@@ -107,16 +119,22 @@ def _package_tables(text: str) -> list[dict[str, Any]]:
     return packages
 
 
-def uv_lock_pins(text: str, source: str) -> list[Pin]:
-    """Every registry package in a ``uv.lock``, across all of its forks.
+#: uv sources that are the workspace's own trees, not a fetched release.
+_UV_LOCAL_SOURCES = frozenset({"editable", "virtual", "directory"})
 
-    A registry entry with no ``name`` or ``version`` raises: skipping it would
-    leave that package unaudited behind a passing run.
+
+def uv_lock_pins(text: str, source: str) -> list[Pin]:
+    """Every fetched package in a ``uv.lock``, across all of its forks.
+
+    That is every package but the workspace's own: a registry, direct-URL,
+    archive or git source is audited by name and version, as OSV-Scanner
+    does. An entry with no ``source``, ``name`` or ``version`` raises:
+    skipping it would leave that package unaudited behind a passing run.
     """
     return [
         _pypi_pin(source, pkg["name"], pkg["version"])
         for pkg in _package_tables(text)
-        if "registry" in pkg["source"]
+        if not _UV_LOCAL_SOURCES & pkg["source"].keys()
     ]
 
 
@@ -125,16 +143,44 @@ _EXACT_PIN = re.compile(
 )
 
 
+#: pip options that say where or how to fetch and add no requirement. Any
+#: other option raises: ``-r``, ``-c`` and ``-e`` bring in requirements this
+#: file does not list, so skipping one would pass a partial scan.
+_FETCH_OPTIONS = frozenset(
+    {
+        "-i",
+        "--index-url",
+        "--extra-index-url",
+        "--no-index",
+        "-f",
+        "--find-links",
+        "--trusted-host",
+        "--no-binary",
+        "--only-binary",
+        "--prefer-binary",
+        "--pre",
+        "--require-hashes",
+        "--use-feature",
+    }
+)
+
+
 def requirements_pins(text: str, source: str) -> list[Pin]:
     """Every ``name==version`` requirement of a compiled requirements file.
 
-    A requirement that is not an exact pin (a range, a wildcard, a URL)
-    raises, because it names no version to audit.
+    A requirement that is not an exact pin (a range, a wildcard, a URL) names
+    no version to audit, and an include (``-r``, ``-c``) or editable (``-e``)
+    names requirements that are not in this file. Both raise.
     """
     pins = []
     for line in text.replace("\\\n", " ").splitlines():
         line = line.strip()
-        if not line or line.startswith(("#", "-")):  # blank, comment or pip option
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("-"):
+            option = re.split(r"[\s=]", line, maxsplit=1)[0]
+            if option not in _FETCH_OPTIONS:
+                raise ValueError(f"{option} is not audited; pin its requirements in this file")
             continue
         match = _EXACT_PIN.match(line)
         if match is None:
@@ -144,15 +190,15 @@ def requirements_pins(text: str, source: str) -> list[Pin]:
 
 
 def cargo_lock_pins(text: str, source: str) -> list[Pin]:
-    """Every registry package in a ``Cargo.lock`` (path and git crates have no advisories).
+    """Every fetched crate in a ``Cargo.lock``.
 
-    A registry source is ``registry+<index>`` or, over the sparse protocol,
-    ``sparse+<index>``.
+    A crate with a ``source`` (``registry+``, ``sparse+`` or ``git+``) is
+    audited by name and version; a path or workspace crate has none.
     """
     return [
         Pin(source, "crates.io", pkg["name"], pkg["version"])
         for pkg in _package_tables(text)
-        if str(pkg.get("source", "")).startswith(("registry+", "sparse+"))
+        if pkg.get("source")
     ]
 
 
@@ -194,7 +240,23 @@ PARSERS: dict[str, Callable[[str, str], list[Pin]]] = {
 #: Lockfiles this gate has no parser for. Tracking one fails the run until a
 #: parser is added: skipping it would pass a file nobody audited.
 UNSUPPORTED = frozenset(
-    {"poetry.lock", "Pipfile.lock", "pdm.lock", "yarn.lock", "pnpm-lock.yaml", "go.sum"}
+    {
+        "poetry.lock",
+        "Pipfile.lock",
+        "pdm.lock",
+        "pylock.toml",
+        "conda-lock.yml",
+        "yarn.lock",
+        "pnpm-lock.yaml",
+        "bun.lock",
+        "bun.lockb",
+        "deno.lock",
+        "go.sum",
+        "Gemfile.lock",
+        "composer.lock",
+        "packages.lock.json",
+        "gradle.lockfile",
+    }
 )
 
 
@@ -242,13 +304,28 @@ def _read(path: Path) -> str:
 
 
 def _http(method: str, url: str, body: dict[str, Any] | None) -> dict[str, Any]:
+    """One OSV request, retried on a dropped connection, a 429 or a 5xx.
+
+    The last failure is raised, and :func:`main` turns it into exit 2.
+    """
     data = None if body is None else json.dumps(body).encode()
-    request = urllib.request.Request(  # noqa: S310 - url is built from the https OSV_API constant
-        url, data=data, method=method, headers={"Content-Type": "application/json"}
-    )
-    with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - as above
-        decoded: dict[str, Any] = json.load(response)
-    return decoded
+    for attempt in range(1, ATTEMPTS + 1):
+        request = urllib.request.Request(  # noqa: S310 - built from the https OSV_API constant
+            url, data=data, method=method, headers={"Content-Type": "application/json"}
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=60) as response:  # noqa: S310 - as above
+                decoded: dict[str, Any] = json.load(response)
+        except urllib.error.HTTPError as exc:
+            if attempt == ATTEMPTS or (exc.code < 500 and exc.code != 429):
+                raise
+        except (OSError, http.client.HTTPException):
+            if attempt == ATTEMPTS:
+                raise
+        else:
+            return decoded
+        time.sleep(2 * attempt)
+    raise OSError(f"ATTEMPTS is {ATTEMPTS}: no request was made")
 
 
 def _advisory_ids(pins: list[Pin], transport: Transport) -> dict[Pin, list[str]]:

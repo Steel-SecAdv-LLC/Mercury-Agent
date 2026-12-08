@@ -14,12 +14,14 @@ from __future__ import annotations
 
 import http.client
 import importlib.util
+import io
 import json
-import re
 import subprocess
 import sys
 import tomllib
 import urllib.error
+import urllib.request
+from email.message import Message
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -56,6 +58,22 @@ source = { registry = "https://pypi.org/simple" }
 name = "mercury-agent"
 version = "3.1.0"
 source = { editable = "." }
+
+[[package]]
+name = "workspace-member"
+source = { virtual = "packages/member" }
+"""
+
+UV_LOCK_FETCHED_ELSEWHERE = """
+[[package]]
+name = "from-git"
+version = "5.0.0"
+source = { git = "https://example.invalid/r.git?rev=702e253#702e253" }
+
+[[package]]
+name = "from-url"
+version = "1.2.3"
+source = { url = "https://example.invalid/from_url-1.2.3-py3-none-any.whl" }
 """
 
 CARGO_LOCK = """
@@ -97,10 +115,27 @@ uvicorn==0.56.0 ; sys_platform != 'emscripten' \\
 """
 
 
-def test_uv_lock_takes_registry_packages_and_skips_the_project() -> None:
+def test_uv_lock_takes_registry_packages_and_skips_the_workspace() -> None:
     assert gate.uv_lock_pins(UV_LOCK, "uv.lock") == [
         gate.Pin("uv.lock", "PyPI", "filelock", "4.2.6")
     ]
+
+
+def test_uv_lock_takes_a_package_fetched_from_git_or_a_url() -> None:
+    """A release fetched from somewhere other than an index is still that release."""
+    pins = gate.uv_lock_pins(UV_LOCK + UV_LOCK_FETCHED_ELSEWHERE, "uv.lock")
+    assert [(p.name, p.version) for p in pins] == [
+        ("filelock", "4.2.6"),
+        ("from-git", "5.0.0"),
+        ("from-url", "1.2.3"),
+    ]
+
+
+@pytest.mark.parametrize(("name", "version"), [("", "1.0"), ("x", ""), ("x", " "), ("x", 1)])
+def test_a_pin_needs_a_name_and_a_version(name: Any, version: Any) -> None:
+    """OSV answers an empty or non-string version with no match, which reads as clean."""
+    with pytest.raises(ValueError, match="not a non-empty string"):
+        gate.Pin("uv.lock", "PyPI", name, version)
 
 
 def test_requirements_strip_local_labels_markers_and_hashes() -> None:
@@ -136,6 +171,41 @@ def test_requirements_refuse_what_they_cannot_audit(line: str) -> None:
         gate.requirements_pins(f"uv==0.13.12\n{line}\n", "requirements/ci/x.txt")
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "-r locked-pins.txt",
+        "--requirement locked-pins.txt",
+        "--requirement=locked-pins.txt",
+        "-c constraints.txt",
+        "--constraint constraints.txt",
+        "-e .",
+        "--editable ./vendored",
+        "--some-future-option",
+    ],
+)
+def test_requirements_refuse_an_include_or_an_option_they_do_not_know(line: str) -> None:
+    """``-r``, ``-c`` and ``-e`` bring in requirements this file does not list."""
+    with pytest.raises(ValueError, match="is not audited"):
+        gate.requirements_pins(f"uv==0.13.12\n{line}\n", "requirements.txt")
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "-i https://pypi.org/simple",
+        "--index-url=https://pypi.org/simple",
+        "--extra-index-url https://download.pytorch.org/whl/cpu",
+        "--find-links ./wheels",
+        "--only-binary :all:",
+        "--require-hashes",
+    ],
+)
+def test_requirements_accept_an_option_that_only_says_where_to_fetch(line: str) -> None:
+    pins = gate.requirements_pins(f"{line}\nuv==0.13.12\n", "requirements.txt")
+    assert [(p.name, p.version) for p in pins] == [("uv", "0.13.12")]
+
+
 def test_cargo_lock_skips_the_path_crate() -> None:
     assert gate.cargo_lock_pins(CARGO_LOCK, "rust_crypto/Cargo.lock") == [
         gate.Pin("rust_crypto/Cargo.lock", "crates.io", "serde_json", "1.0.150")
@@ -152,8 +222,12 @@ def test_package_lock_names_nested_and_scoped_packages() -> None:
     ]
 
 
-def test_cargo_lock_takes_a_sparse_registry_crate() -> None:
-    lock = CARGO_LOCK.replace("registry+https://github.com/rust-lang", "sparse+https://index")
+@pytest.mark.parametrize(
+    "crate_source",
+    ["sparse+https://index.crates.io/", "git+https://example.invalid/serde.git#0123abc"],
+)
+def test_cargo_lock_takes_a_sparse_registry_or_git_crate(crate_source: str) -> None:
+    lock = CARGO_LOCK.replace("registry+https://github.com/rust-lang/crates.io-index", crate_source)
     assert [p.name for p in gate.cargo_lock_pins(lock, "Cargo.lock")] == ["serde_json"]
 
 
@@ -281,6 +355,67 @@ def test_a_short_answer_from_osv_is_an_error_not_a_pass() -> None:
         gate.audit([pin], lambda *_: {"results": []})
 
 
+class _Response(io.BytesIO):
+    """What ``urlopen`` returns: a readable body that is its own context manager."""
+
+
+def _urlopen(outcomes: list[Any], calls: list[str]) -> Any:
+    def fake(request: urllib.request.Request, timeout: float) -> _Response:
+        calls.append(request.full_url)
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return _Response(json.dumps(outcome).encode())
+
+    return fake
+
+
+def _http_error(code: int) -> urllib.error.HTTPError:
+    return urllib.error.HTTPError("https://api.osv.dev", code, "status", Message(), None)
+
+
+@pytest.mark.parametrize(
+    "transient",
+    [
+        ConnectionResetError("reset"),
+        http.client.IncompleteRead(b"{"),
+        _http_error(503),
+        _http_error(429),
+    ],
+    ids=["reset", "truncated", "503", "429"],
+)
+def test_a_request_is_retried_past_a_transient_failure(
+    transient: Exception, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(gate.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(
+        gate.urllib.request, "urlopen", _urlopen([transient, transient, {"results": []}], calls)
+    )
+    assert gate._http("GET", "https://api.osv.dev/v1/x", None) == {"results": []}
+    assert len(calls) == gate.ATTEMPTS == 3
+
+
+def test_a_request_gives_up_after_the_last_attempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(gate.time, "sleep", lambda _seconds: None)
+    failures = [ConnectionResetError("reset") for _ in range(gate.ATTEMPTS + 1)]
+    monkeypatch.setattr(gate.urllib.request, "urlopen", _urlopen(failures, calls))
+    with pytest.raises(ConnectionResetError):
+        gate._http("GET", "https://api.osv.dev/v1/x", None)
+    assert len(calls) == gate.ATTEMPTS
+
+
+def test_a_client_error_is_not_retried(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A 400 is the gate's own bad query; asking again cannot change the answer."""
+    calls: list[str] = []
+    monkeypatch.setattr(gate.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(gate.urllib.request, "urlopen", _urlopen([_http_error(400)], calls))
+    with pytest.raises(urllib.error.HTTPError):
+        gate._http("POST", "https://api.osv.dev/v1/querybatch", {"queries": []})
+    assert len(calls) == 1
+
+
 def _repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / "rust_crypto").mkdir()
     (tmp_path / "rust_crypto" / "Cargo.lock").write_text(CARGO_LOCK, encoding="utf-8")
@@ -374,6 +509,8 @@ _REGISTRY = 'source = { registry = "https://pypi.org/simple" }'
         ("package-lock.json", '{"lockfileVersion": 3, "packages": {"node_modules/x": "1.0.0"}}'),
         ("package-lock.json", '{"lockfileVersion": 3, "packages": {"node_modules/x": {}}}'),
         ("requirements/ci/audit.txt", "filelock>=4.3.0\n"),
+        ("requirements.txt", "uv==0.13.12\n-r locked-pins.txt\n"),
+        ("uv.lock", f'[[package]]\nname = "filelock"\nversion = ""\n{_REGISTRY}\n'),
         ("requirements/ci/audit.txt", None),
         ("yarn.lock", "# yarn lockfile v1\n"),
     ],
@@ -392,6 +529,8 @@ _REGISTRY = 'source = { registry = "https://pypi.org/simple" }'
         "npm-entry-not-an-object",
         "npm-entry-without-version",
         "requirements-range-not-a-pin",
+        "requirements-include-not-followed",
+        "uv-registry-entry-with-empty-version",
         "tracked-but-missing",
         "unsupported-lockfile-kind",
     ],
@@ -455,10 +594,8 @@ def test_the_gate_reads_every_lockfile_the_repository_tracks() -> None:
     assert {"uv.lock", "rust_crypto/Cargo.lock", "tests/api/browser/package-lock.json"} <= sources
     compiled = {f"requirements/ci/{p.name}" for p in (REPO / "requirements" / "ci").glob("*.txt")}
     assert compiled and compiled <= sources
-    # A lockfile kind this gate has no parser for must be added, not skipped.
-    known = re.compile(r"(^|/)(uv\.lock|Cargo\.lock|package-lock\.json)$|^requirements/.*\.txt$")
-    other = re.compile(r"(^|/)(poetry\.lock|Pipfile\.lock|yarn\.lock|pnpm-lock\.yaml|go\.sum)$")
-    assert not [path for path in tracked if other.search(path) and not known.search(path)]
+    # ``collect`` raised nothing, so no tracked lockfile is of a kind without a parser.
+    assert not [path for path in tracked if path.rpartition("/")[2] in gate.UNSUPPORTED]
 
 
 def test_the_security_lane_runs_the_gate_and_cannot_ignore_it() -> None:
