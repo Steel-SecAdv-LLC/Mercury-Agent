@@ -199,12 +199,15 @@ def test_the_cpu_torch_spec_floors_filelock_past_its_index() -> None:
 
     spec = (_REQ / "torch-cpu.in").read_text(encoding="utf-8")
     args = re.search(r"^# uv-compile-args: (.*)$", spec, re.MULTILINE)
-    assert args is not None and "--index-strategy unsafe-first-match" in args.group(1)
+    assert args is not None, "torch-cpu.in has no uv-compile-args line"
+    assert "--index-strategy unsafe-first-match" in args.group(1), args.group(1)
     floors = [Requirement(line) for line in _override_specs(_REQ / "torch-cpu.in")]
     filelock = [req for req in floors if req.name == "filelock"]
     assert len(filelock) == 1, "torch-cpu.in must floor filelock"
+    # The CPU index's newest release is refused; the release the lock pins is not.
     assert not filelock[0].specifier.contains("4.2.4"), filelock[0]
-    assert filelock[0].specifier.contains("4.3.0"), filelock[0]
+    pinned = _pins(_REQ / "torch-cpu.txt")["filelock"]
+    assert filelock[0].specifier.contains(pinned), (filelock[0], pinned)
 
 
 def _override_specs(path: Path) -> list[str]:

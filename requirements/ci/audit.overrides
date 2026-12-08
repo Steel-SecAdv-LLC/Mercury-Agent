@@ -7,5 +7,6 @@
 # 4.2.x in turn carries the 30 fixed in 4.3.0 (CVE-2026-144333 and 29 more), so
 # the floor is 4.3.0; audit.txt already pins 4.3.1, which it admits.
 # tests/scripts/test_ci_requirements_locked.py keeps the floor in force and the
-# Security lanes prove safety still runs. Remove once safety accepts filelock 4.
+# Security lanes prove safety still runs. Remove once a safety
+# release drops its filelock<4.0 requirement.
 filelock>=4.3.0
