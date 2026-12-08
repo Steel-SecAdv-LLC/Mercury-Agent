@@ -164,7 +164,8 @@ _ADVISORY_FLOORS: list[tuple[str, str, str, str]] = [
     ("mcp", "semgrep", "1.30.0", "GHSA-84m7-p3x7-pcfv and four more"),
     ("opentelemetry-api", "semgrep", "1.45.2", "GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg"),
     ("wcmatch", "semgrep", "11.2", "GHSA-53pm-wgxf-c6qf"),
-    ("filelock", "audit", "4.2.1", "GHSA-v4x8-3wr5-3wq8 and twelve more"),
+    # 4.2.1 fixed GHSA-v4x8-3wr5-3wq8 and twelve more; 4.3.0 fixed the next 30.
+    ("filelock", "audit", "4.3.0", "CVE-2026-144333 and 29 more"),
     # The CPU torch index mirrors filelock no newer than 4.2.4, and uv took it
     # from there until torch-cpu.in floored it (2026-12-08).
     ("filelock", "torch-cpu", "4.3.0", "CVE-2026-144333 and 29 more"),
