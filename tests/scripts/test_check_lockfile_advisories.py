@@ -77,7 +77,8 @@ PACKAGE_LOCK = json.dumps(
             "": {"name": "browser-tests", "version": "1.0.0"},
             "node_modules/playwright": {"version": "1.65.2"},
             "node_modules/playwright/node_modules/@scope/inner": {"version": "2.0.0"},
-            "node_modules/linked": {"link": True, "version": "0.0.1"},
+            "node_modules/linked": {"link": True, "resolved": "packages/local"},
+            "packages/local": {"name": "local", "version": "0.0.1"},
         },
     }
 )
@@ -110,6 +111,21 @@ def test_requirements_strip_local_labels_markers_and_hashes() -> None:
     assert {p.ecosystem for p in pins} == {"PyPI"}
 
 
+def test_requirements_take_a_pin_with_extras() -> None:
+    pins = gate.requirements_pins("uvicorn[standard]==0.56.0\n", "requirements/ci/x.txt")
+    assert [(p.name, p.version) for p in pins] == [("uvicorn", "0.56.0")]
+
+
+@pytest.mark.parametrize(
+    "line",
+    ["filelock>=4.3.0", "filelock==4.*", "filelock", "filelock @ https://example.invalid/f.whl"],
+)
+def test_requirements_refuse_what_they_cannot_audit(line: str) -> None:
+    """A range, a wildcard, a bare name or a URL names no version to look up."""
+    with pytest.raises(ValueError, match="not an exact pin"):
+        gate.requirements_pins(f"uv==0.13.12\n{line}\n", "requirements/ci/x.txt")
+
+
 def test_cargo_lock_skips_the_path_crate() -> None:
     assert gate.cargo_lock_pins(CARGO_LOCK, "rust_crypto/Cargo.lock") == [
         gate.Pin("rust_crypto/Cargo.lock", "crates.io", "serde_json", "1.0.150")
@@ -122,6 +138,25 @@ def test_package_lock_names_nested_and_scoped_packages() -> None:
         ("playwright", "1.65.2"),
         ("@scope/inner", "2.0.0"),
     ]
+
+
+def test_package_lock_v1_is_refused_not_read_as_empty() -> None:
+    """v1 keeps its pins under ``dependencies``; there is no ``packages`` table."""
+    v1 = json.dumps({"lockfileVersion": 1, "dependencies": {"playwright": {"version": "1.0.0"}}})
+    with pytest.raises(ValueError, match="lockfileVersion 1"):
+        gate.package_lock_pins(v1, "package-lock.json")
+
+
+@pytest.mark.parametrize("name", sorted(gate.UNSUPPORTED))
+def test_collect_refuses_a_lockfile_it_has_no_parser_for(name: str, tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="no parser"):
+        gate.collect(tmp_path, [f"services/api/{name}"])
+
+
+def test_collect_names_the_file_it_could_not_parse(tmp_path: Path) -> None:
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"^uv\.lock: .*no \[\[package\]\] table"):
+        gate.collect(tmp_path, ["uv.lock"])
 
 
 def test_collect_dispatches_on_the_file_name(tmp_path: Path) -> None:
@@ -296,28 +331,46 @@ def test_main_fails_closed_on_an_answer_that_is_not_osvs_shape(
     assert gate.main(["--root", str(root)]) == 2
 
 
+_REGISTRY = 'source = { registry = "https://pypi.org/simple" }'
+
+
 @pytest.mark.parametrize(
     ("rel", "content"),
     [
         ("uv.lock", "[[package]\nname = "),
-        (
-            "uv.lock",
-            '[[package]]\nversion = "1.0"\nsource = { registry = "https://pypi.org/simple" }\n',
-        ),
-        ("rust_crypto/Cargo.lock", 'package = "not a table"\n'),
-        ("tests/api/browser/package-lock.json", '{"packages": '),
-        ("tests/api/browser/package-lock.json", '{"packages": ["not", "a", "mapping"]}'),
-        ("tests/api/browser/package-lock.json", '{"packages": {"node_modules/x": "1.0.0"}}'),
+        ("uv.lock", "version = 1\n"),
+        ("uv.lock", f'[[package]]\nversion = "1.0"\n{_REGISTRY}\n'),
+        ("uv.lock", f'[[package]]\nname = "filelock"\n{_REGISTRY}\n'),
+        ("uv.lock", '[[package]]\nname = "filelock"\nversion = "4.2.6"\n'),
+        ("services/Cargo.lock", 'package = "not a table"\n'),
+        ("services/Cargo.lock", "version = 4\n"),
+        ("package-lock.json", '{"packages": '),
+        ("package-lock.json", '{"lockfileVersion": 1, "dependencies": {"x": {"version": "1"}}}'),
+        ("package-lock.json", '{"lockfileVersion": 3}'),
+        ("package-lock.json", '{"lockfileVersion": 3, "packages": ["not", "a", "mapping"]}'),
+        ("package-lock.json", '{"lockfileVersion": 3, "packages": {"node_modules/x": "1.0.0"}}'),
+        ("package-lock.json", '{"lockfileVersion": 3, "packages": {"node_modules/x": {}}}'),
+        ("requirements/ci/audit.txt", "filelock>=4.3.0\n"),
         ("requirements/ci/audit.txt", None),
+        ("yarn.lock", "# yarn lockfile v1\n"),
     ],
     ids=[
         "uv-bad-toml",
-        "uv-package-without-name",
+        "uv-no-package-table",
+        "uv-registry-entry-without-name",
+        "uv-registry-entry-without-version",
+        "uv-entry-without-source",
         "cargo-package-not-a-table",
+        "cargo-no-package-table",
         "npm-bad-json",
+        "npm-lockfile-v1",
+        "npm-no-packages-table",
         "npm-packages-not-a-mapping",
         "npm-entry-not-an-object",
+        "npm-entry-without-version",
+        "requirements-range-not-a-pin",
         "tracked-but-missing",
+        "unsupported-lockfile-kind",
     ],
 )
 def test_main_fails_closed_on_a_lockfile_it_cannot_read(
@@ -327,14 +380,19 @@ def test_main_fails_closed_on_a_lockfile_it_cannot_read(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A malformed lockfile is an audit that did not run (2), not a finding (1)."""
+    """One unreadable lockfile is an audit that did not run (2).
+
+    A valid ``Cargo.lock`` sits beside it and OSV knows nothing, so a parser
+    that skipped the bad file or the bad entry would exit 0 here.
+    """
+    root = _repo(tmp_path, monkeypatch)
     if content is not None:
-        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(content, encoding="utf-8")
-    monkeypatch.setattr(gate, "tracked_files", lambda _root: [rel])
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(content, encoding="utf-8")
+    monkeypatch.setattr(gate, "tracked_files", lambda _root: ["rust_crypto/Cargo.lock", rel])
     monkeypatch.setattr(gate, "_http", _Osv({}, {}))
-    assert gate.main(["--root", str(tmp_path)]) == 2
-    assert "cannot read the lockfiles" in capsys.readouterr().err
+    assert gate.main(["--root", str(root)]) == 2
+    assert f"cannot read the lockfiles: {rel}: " in capsys.readouterr().err
 
 
 def test_main_fails_closed_outside_a_git_checkout(

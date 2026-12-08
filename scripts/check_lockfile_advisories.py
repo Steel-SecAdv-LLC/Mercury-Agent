@@ -86,51 +86,96 @@ class Finding:
     fixed: tuple[str, ...]
 
 
+def _package_tables(text: str) -> list[dict[str, Any]]:
+    """The ``[[package]]`` tables of a uv or Cargo lockfile.
+
+    Both tools list the project itself, so a lockfile with none is not one.
+    """
+    packages = tomllib.loads(text).get("package")
+    if not isinstance(packages, list) or not packages:
+        raise ValueError("no [[package]] table")
+    return packages
+
+
 def uv_lock_pins(text: str, source: str) -> list[Pin]:
-    """Every registry package in a ``uv.lock``, across all of its forks."""
+    """Every registry package in a ``uv.lock``, across all of its forks.
+
+    A registry entry with no ``name`` or ``version`` raises: skipping it would
+    leave that package unaudited behind a passing run.
+    """
     return [
         Pin(source, "PyPI", pkg["name"], pkg["version"])
-        for pkg in tomllib.loads(text).get("package", [])
-        if "version" in pkg and "registry" in pkg.get("source", {})
+        for pkg in _package_tables(text)
+        if "registry" in pkg["source"]
     ]
 
 
+_EXACT_PIN = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[[^\]]*\])?==([0-9A-Za-z.!+_-]+)(?=[\s;]|$)"
+)
+
+
 def requirements_pins(text: str, source: str) -> list[Pin]:
-    """Every ``name==version`` line of a compiled requirements file.
+    """Every ``name==version`` requirement of a compiled requirements file.
 
     A local version label (``2.14.0+cpu``) is dropped: advisories are filed
-    against the public release it was built from.
+    against the public release it was built from. A requirement that is not an
+    exact pin (a range, a wildcard, a URL) raises, because it cannot be audited.
     """
-    found = re.findall(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([^\s;\\]+)", text, re.MULTILINE)
-    return [Pin(source, "PyPI", name, version.split("+")[0]) for name, version in found]
+    pins = []
+    for line in text.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", "-")):  # blank, comment or pip option
+            continue
+        match = _EXACT_PIN.match(line)
+        if match is None:
+            raise ValueError(f"not an exact pin: {line.split()[0]!r}")
+        pins.append(Pin(source, "PyPI", match[1], match[2].split("+")[0]))
+    return pins
 
 
 def cargo_lock_pins(text: str, source: str) -> list[Pin]:
     """Every crates.io package in a ``Cargo.lock`` (path and git crates have no advisories)."""
     return [
         Pin(source, "crates.io", pkg["name"], pkg["version"])
-        for pkg in tomllib.loads(text).get("package", [])
+        for pkg in _package_tables(text)
         if str(pkg.get("source", "")).startswith("registry+")
     ]
 
 
 def package_lock_pins(text: str, source: str) -> list[Pin]:
-    """Every installed package in an npm ``package-lock.json`` (lockfile v2 and v3)."""
+    """Every installed package in an npm ``package-lock.json`` (lockfile v2 and v3).
+
+    Lockfile v1 keeps its pins under ``dependencies`` and has no ``packages``
+    table; it raises rather than parse as an empty lockfile.
+    """
+    lock = json.loads(text)
+    if lock.get("lockfileVersion") not in (2, 3):
+        raise ValueError(f"lockfileVersion {lock.get('lockfileVersion')!r}, need 2 or 3")
     pins = []
-    for path, meta in json.loads(text).get("packages", {}).items():
-        # ``meta.get`` first: an entry that is not an object raises here rather
-        # than being skipped by a substring test against a string.
-        if path and not meta.get("link") and "version" in meta:
-            pins.append(Pin(source, "npm", path.rpartition("node_modules/")[2], meta["version"]))
+    for path, meta in lock["packages"].items():
+        # The root project ("") and workspace folders are not under node_modules/;
+        # a link entry points at one of those and carries no version of its own.
+        if "node_modules/" not in path or meta.get("link"):
+            continue
+        pins.append(Pin(source, "npm", path.rpartition("node_modules/")[2], meta["version"]))
     return pins
 
 
-#: Lockfile basename (or suffix under ``requirements/``) -> its parser.
+#: Lockfile basename -> its parser. Compiled ``requirements/**/*.txt`` files are
+#: matched by path in :func:`collect`.
 PARSERS: dict[str, Callable[[str, str], list[Pin]]] = {
     "uv.lock": uv_lock_pins,
     "Cargo.lock": cargo_lock_pins,
     "package-lock.json": package_lock_pins,
+    "npm-shrinkwrap.json": package_lock_pins,
 }
+
+#: Lockfiles this gate has no parser for. Tracking one fails the run until a
+#: parser is added: skipping it would pass a file nobody audited.
+UNSUPPORTED = frozenset(
+    {"poetry.lock", "Pipfile.lock", "pdm.lock", "yarn.lock", "pnpm-lock.yaml", "go.sum"}
+)
 
 
 def tracked_files(root: Path) -> list[str]:
@@ -145,14 +190,25 @@ def tracked_files(root: Path) -> list[str]:
 
 
 def collect(root: Path, files: Iterable[str]) -> list[Pin]:
-    """Every pin in every lockfile among ``files`` (paths relative to ``root``)."""
+    """Every pin in every lockfile among ``files`` (paths relative to ``root``).
+
+    Raises ``ValueError`` naming the file when one cannot be read or parsed;
+    the parsers leave the file name to this function.
+    """
     pins: list[Pin] = []
     for rel in sorted(files):
         name = rel.rpartition("/")[2]
-        if name in PARSERS:
-            pins += PARSERS[name](_read(root / rel), rel)
-        elif rel.startswith("requirements/") and name.endswith(".txt"):
-            pins += requirements_pins(_read(root / rel), rel)
+        if name in UNSUPPORTED:
+            raise ValueError(f"{rel}: no parser for this lockfile; add one to PARSERS")
+        parser = PARSERS.get(name)
+        if parser is None and rel.startswith("requirements/") and name.endswith(".txt"):
+            parser = requirements_pins
+        if parser is None:
+            continue
+        try:
+            pins += parser(_read(root / rel), rel)
+        except CANNOT_RUN as exc:
+            raise ValueError(f"{rel}: {exc!r}") from exc
     return pins
 
 
@@ -234,7 +290,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         pins = collect(args.root, tracked_files(args.root))
     except CANNOT_RUN as exc:
-        print(f"check_lockfile_advisories: cannot read the lockfiles: {exc!r}", file=sys.stderr)
+        print(f"check_lockfile_advisories: cannot read the lockfiles: {exc}", file=sys.stderr)
         return 2
     sources = sorted({pin.source for pin in pins})
     if not pins:

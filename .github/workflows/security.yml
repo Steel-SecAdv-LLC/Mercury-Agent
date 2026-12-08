@@ -173,7 +173,8 @@ jobs:
       # tests' package-lock.json, and Scorecard reported two serde_json
       # advisories there (RUSTSEC-2026-0649, -0650; 2026-12-08). This asks OSV
       # about every pin in every tracked lockfile. BLOCKING, no ignore list:
-      # exit 1 is a finding, exit 2 is a lookup that could not complete.
+      # exit 1 is a finding; exit 2 is an audit that did not run (a lockfile
+      # it cannot parse or has no parser for, or a lookup that failed).
       run: python scripts/check_lockfile_advisories.py
 
     - name: Run Bandit security scan
