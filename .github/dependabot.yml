@@ -171,14 +171,6 @@ updates:
       docker-images:
         patterns:
           - "*"
-    ignore:
-      # The image's Python is the newest minor every locked wheel supports, and
-      # moving it is a deliberate change made with the lock, not a weekly PR.
-      # PR #425 proposed 3.14 -> 3.15: h5py 3.16.0 has no CPython 3.15 wheel,
-      # its source build found no HDF5, and the image build failed. Patch and
-      # digest updates of the current minor are still proposed.
-      - dependency-name: "python"
-        update-types: ["version-update:semver-minor", "version-update:semver-major"]
 
   # Images pinned in the compose files (Prometheus, Grafana, Caddy). The
   # "docker" ecosystem above reads only the Dockerfile, so these three sat on

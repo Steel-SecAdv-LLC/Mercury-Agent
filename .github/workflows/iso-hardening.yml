@@ -32,13 +32,12 @@ name: ISO Hardening
 
 on:
   push:
-    # steel/** is not listed, as in ci.yml: with an open pull request every
-    # gate here ran twice per commit. workflow_dispatch runs them on a steel/
-    # branch that has no pull request yet.
-    branches: [main, develop]
+    # steel/** is this repository's working-branch convention (see ci.yml):
+    # without it these gates (Examples Parity, the hardening scans) ran only
+    # once a PR opened.
+    branches: [main, develop, steel/**]
   pull_request:
     branches: [main, develop]
-  workflow_dispatch:
 
 permissions:
   contents: read
