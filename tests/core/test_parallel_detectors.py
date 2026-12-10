@@ -636,7 +636,13 @@ class TestRegistryTimeoutAccounting:
         hung, healthy = f"hung-{tag}", [f"ok{i}-{tag}" for i in range(2)]
         release = threading.Event()
         hanging = _HangingDetector(release)
-        registry = DetectorRegistry(max_workers=2, timeout_seconds=0.25)  # cap: 8 stranded
+        # The budget is what the hung detector must overrun and what the two
+        # instant detectors must finish inside. At 0.25s a scheduling stall in
+        # a loaded four-worker run made a healthy detector miss it (CI,
+        # 2026-12-08: "timed out after 0.25s"), which reads as the saturation
+        # this test guards against. One second leaves that margin; the test
+        # waits it out once per breaker failure.
+        registry = DetectorRegistry(max_workers=2, timeout_seconds=1.0)  # cap: 8 stranded
         registry.register(hung, hanging, category=DetectorCategory.BASE)
         for name in healthy:
             registry.register(name, _SlowDetector(0.0, 2), category=DetectorCategory.BASE)

@@ -54,7 +54,15 @@ def catalog() -> dict[str, Any]:
 def test_committed_catalog_is_current() -> None:
     """Regenerate with ``python scripts/build_console_catalog.py`` when this fails."""
     gen = _generator()
-    assert _CATALOG.read_text(encoding="utf-8") == gen.render(gen.build())
+    # Compared outside ``assert``: on a mismatch pytest diffs the two operands,
+    # and difflib over a ~470 KB single-line catalog ran past the 300 s test
+    # timeout, so the lane reported "Timeout" instead of a stale catalog.
+    if _CATALOG.read_text(encoding="utf-8") != gen.render(gen.build()):
+        pytest.fail(
+            "static/console/catalog.js is stale; regenerate it with "
+            "`python scripts/build_console_catalog.py`",
+            pytrace=False,
+        )
 
 
 def test_commands_match_click(catalog: dict[str, Any]) -> None:

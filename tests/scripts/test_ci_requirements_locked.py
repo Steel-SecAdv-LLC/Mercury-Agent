@@ -155,28 +155,59 @@ def test_a_single_platform_file_is_compiled_for_its_lanes_interpreter() -> None:
     assert compiled_for.group(1) == lane_version.group(1)
 
 
-#: Published advisories against CI tool pins and the first fixed release.
-#: Each entry was a Dependabot alert on ``main`` after #415 (2026-11-23); the
-#: pinned version must stay at or above the fix. ``set`` is the lock file stem.
-_ADVISORY_FLOORS: dict[str, tuple[str, str, str]] = {
-    "uv": ("uv", "0.13.4", "GHSA-hq85-5cpj-mr62"),
-    "mcp": ("semgrep", "1.30.0", "GHSA-84m7-p3x7-pcfv and four more"),
-    "opentelemetry-api": ("semgrep", "1.45.2", "GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg"),
-    "wcmatch": ("semgrep", "11.2", "GHSA-53pm-wgxf-c6qf"),
-    "filelock": ("audit", "4.2.1", "GHSA-v4x8-3wr5-3wq8 and twelve more"),
-}
+#: Published advisories against CI tool pins, as ``(package, lock file stem,
+#: first fixed release, advisory)``. Each entry was a Dependabot alert on
+#: ``main`` (the first five after #415, 2026-11-23); the pinned version must
+#: stay at or above the fix. A package has one row per lock file that pins it.
+_ADVISORY_FLOORS: list[tuple[str, str, str, str]] = [
+    ("uv", "uv", "0.13.4", "GHSA-hq85-5cpj-mr62"),
+    ("mcp", "semgrep", "1.30.0", "GHSA-84m7-p3x7-pcfv and four more"),
+    ("opentelemetry-api", "semgrep", "1.45.2", "GHSA-xcq7-p3pf-p88h, GHSA-mf5v-w3w3-f6cg"),
+    ("wcmatch", "semgrep", "11.2", "GHSA-53pm-wgxf-c6qf"),
+    # 4.2.1 fixed GHSA-v4x8-3wr5-3wq8 and twelve more; 4.3.0 fixed the next 30.
+    ("filelock", "audit", "4.3.0", "CVE-2026-144333 and 29 more"),
+    # The CPU torch index mirrors filelock no newer than 4.2.4, and uv took it
+    # from there until torch-cpu.in floored it (2026-12-08).
+    ("filelock", "torch-cpu", "4.3.0", "CVE-2026-144333 and 29 more"),
+]
 
 
-@pytest.mark.parametrize("package", sorted(_ADVISORY_FLOORS))
-def test_ci_tool_pins_stay_at_or_above_their_advisory_fix(package: str) -> None:
+@pytest.mark.parametrize(
+    ("package", "stem", "floor", "advisory"),
+    _ADVISORY_FLOORS,
+    ids=[f"{stem}:{package}" for package, stem, _, _ in _ADVISORY_FLOORS],
+)
+def test_ci_tool_pins_stay_at_or_above_their_advisory_fix(
+    package: str, stem: str, floor: str, advisory: str
+) -> None:
     from packaging.version import Version
 
-    stem, floor, advisory = _ADVISORY_FLOORS[package]
     pinned = _pins(_REQ / f"{stem}.txt").get(package)
     assert pinned is not None, f"{package} missing from {stem}.txt"
     assert Version(pinned) >= Version(
         floor
     ), f"{stem}.txt pins {package}=={pinned}, below {floor} ({advisory})"
+
+
+def test_the_cpu_torch_spec_floors_filelock_past_its_index() -> None:
+    """uv's default index strategy never looks past the CPU index for filelock.
+
+    That index's newest filelock is below the advisory fix, so the floor alone
+    has no solution: the spec must also let the resolver move on to PyPI.
+    """
+    from packaging.requirements import Requirement
+
+    spec = (_REQ / "torch-cpu.in").read_text(encoding="utf-8")
+    args = re.search(r"^# uv-compile-args: (.*)$", spec, re.MULTILINE)
+    assert args is not None, "torch-cpu.in has no uv-compile-args line"
+    assert "--index-strategy unsafe-first-match" in args.group(1), args.group(1)
+    floors = [Requirement(line) for line in _override_specs(_REQ / "torch-cpu.in")]
+    filelock = [req for req in floors if req.name == "filelock"]
+    assert len(filelock) == 1, "torch-cpu.in must floor filelock"
+    # The CPU index's newest release is refused; the release the lock pins is not.
+    assert not filelock[0].specifier.contains("4.2.4"), filelock[0]
+    pinned = _pins(_REQ / "torch-cpu.txt")["filelock"]
+    assert filelock[0].specifier.contains(pinned), (filelock[0], pinned)
 
 
 def _override_specs(path: Path) -> list[str]:

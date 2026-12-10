@@ -244,6 +244,38 @@ updates:
         patterns:
           - "*"
 
+  # The Rust crypto crate (rust_crypto/Cargo.toml and Cargo.lock, built with
+  # ``cargo build --locked``). It had no entry, so nothing proposed an update
+  # when serde_json 1.0.150 received RUSTSEC-2026-0649 and RUSTSEC-2026-0650;
+  # OpenSSF Scorecard reported both on main (2026-12-08).
+  - package-ecosystem: "cargo"
+    directory: "/rust_crypto"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "06:00"
+      timezone: "America/New_York"
+    open-pull-requests-limit: 2
+    labels:
+      - "dependencies"
+      - "security"
+    commit-message:
+      prefix: "deps(cargo)"
+      include: "scope"
+    groups:
+      # One PR a week for the crate, and one for every security update.
+      cargo-security:
+        applies-to: security-updates
+        patterns:
+          - "*"
+      cargo-minor-and-patch:
+        applies-to: version-updates
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
   # The console browser test's driver (Playwright), pinned by its lockfile and
   # installed in CI with ``npm ci`` (ML Tests lane). A Playwright release
   # carries its own browser build, so an update here is also a browser update.
@@ -267,10 +299,17 @@ updates:
   # ``--require-hashes`` (OpenSSF Scorecard Pinned-Dependencies), so without
   # this entry their pins -- pip, uv, setuptools, the auditors, semgrep --
   # would never receive a security release. Dependabot rewrites the version
-  # and the hashes together. torch/torchvision are ignored: torch-cpu.txt
-  # pins the newest builds the PyTorch CPU index carries, which trail PyPI,
-  # and a PyPI bump would pull the CUDA wheel; regenerate that file with the
-  # script instead.
+  # and the hashes together, but with its own pip-compile, not the script: it
+  # does not apply the ``*.overrides`` files or the universal markers (PR #436
+  # took mcp and wcmatch back below their advisory fixes and dropped
+  # setuptools from ama-build.txt). Treat its pull request as the list of
+  # versions to take: apply them to the ``*.in`` files and regenerate with the
+  # script; tests/scripts/test_ci_requirements_locked.py fails the raw relock.
+  # torch/torchvision are ignored: torch-cpu.txt pins the newest builds the
+  # PyTorch CPU index carries, which trail PyPI, and a PyPI bump would pull
+  # the CUDA wheel. Dependabot cannot resolve that file at all (the ``+cpu``
+  # builds are not on PyPI), so its transitive pins are floored in
+  # torch-cpu.in and regenerated with the script as well.
   - package-ecosystem: "pip"
     directory: "/requirements/ci"
     schedule:

@@ -34,7 +34,10 @@ argon2 = "0.5"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+# 1.0.157 is the first release with RUSTSEC-2026-0649 (RawValue from a Map
+# skips JSON validation) and RUSTSEC-2026-0650 (stack overflow parsing Value
+# from untrusted input) fixed; the floor keeps a relock from going back.
+serde_json = "1.0.157"
 
 # Random number generation
 rand = "0.8"

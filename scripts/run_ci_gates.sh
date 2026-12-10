@@ -18,7 +18,7 @@
 #   * the Code Quality job ("Run Black/Ruff/Flake8", header + docstring gates)
 #   * the Type Checking job (mypy src lane, lenient tests lane, and the
 #     graduated strict lane's directory list)
-# Tool pins (black==26.10.1, mypy==2.4.1, ruff==0.17.5, flake8==7.5.0,
+# Tool pins (black==26.10.1, mypy==2.4.1, ruff==0.17.6, flake8==7.5.0,
 # pydocstyle==6.3.0) are mirrored in pyproject and enforced across surfaces by
 # scripts/check_pinned_tool_versions.py.
 #
@@ -102,6 +102,9 @@ run_gate "uv.lock downgrades vs origin/main (ci.yml: check_lock_downgrades)" \
 
 run_gate "Dependabot uv replay (ci.yml: simulate_dependabot_uv; needs PyPI)" \
   python scripts/simulate_dependabot_uv.py
+
+run_gate "lockfile advisories (security.yml: check_lockfile_advisories; needs api.osv.dev)" \
+  python scripts/check_lockfile_advisories.py
 
 run_gate "workflow hardening checks (ci.yml: check_workflow_hardening)" \
   python scripts/check_workflow_hardening.py
@@ -230,6 +233,7 @@ if [[ "${FAST}" -eq 0 ]]; then
     scripts/check_dependency_licenses.py \
     scripts/record_gdacs_fixtures.py \
     scripts/check_lock_downgrades.py \
+    scripts/check_lockfile_advisories.py \
     scripts/simulate_dependabot_uv.py \
     scripts/measure_skip_ledger.py \
     scripts/api_boot_smoke.py \
