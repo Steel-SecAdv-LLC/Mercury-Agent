@@ -427,7 +427,7 @@ dev = [
     # 1.4.0 is the release the replay fixtures were recorded with
     # (tests/fixtures/rl_envs/PROVENANCE.json).
     "gymnasium>=1.4.0",
-    "black==26.10.1",  # CVE-2026-32274; PINNED exact for byte-identical formatting local<->CI
+    "black==26.12.0",  # CVE-2026-32274; PINNED exact for byte-identical formatting local<->CI
     "mypy==2.4.1",  # PINNED: identical type-ignore set locally and in CI (see [ml])
     "types-requests==2.33.0.20261030",  # PINNED with mypy (see [ml])
     "ruff==0.17.6",  # PINNED with the CI Code Quality job (deliberate bumps only; 0.16.0 stabilised PLR0917 — now a curated [tool.ruff.lint] ignore)
@@ -524,7 +524,7 @@ ci-test = [
     "hypothesis",
 ]
 ci-lint = [
-    "black==26.10.1",
+    "black==26.12.0",
     "flake8==7.5.0",
     "mypy==2.4.1",
     "ruff==0.17.6",
