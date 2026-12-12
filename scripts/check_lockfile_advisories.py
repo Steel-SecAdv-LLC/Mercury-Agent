@@ -22,6 +22,17 @@ lookup that cannot complete exits 2: an audit that did not run must look like
 neither a clean one (0) nor a finding (1). Pure stdlib, so the lane installs
 nothing to run it.
 
+An advisory with no fixed release in a pin that cannot be removed (orjson
+3.13.0 is the newest release and nixtla requires orjson at every version)
+would otherwise block every pull request with nothing anyone could do about
+it. ``.lockfile-acceptances.toml`` is this gate's accepted-risk ledger, under
+the same rules as ``.trivyignore``: every entry names one advisory against one
+exact pin, records the reason, and expires. An acceptance is honoured only
+while the advisory still lists no fixed release -- the day a fix is published,
+or the entry expires, or the pin moves, the gate fails again and forces the
+upgrade or a re-review. An entry that matches no current finding fails the
+gate too, so the ledger cannot outlive what it accepts.
+
 Usage::
 
     python scripts/check_lockfile_advisories.py
@@ -30,6 +41,7 @@ Usage::
 from __future__ import annotations
 
 import argparse
+import datetime
 import http.client
 import json
 import re
@@ -96,6 +108,107 @@ class Finding:
     advisory: str
     summary: str
     fixed: tuple[str, ...]
+
+
+#: The accepted-risk ledger, at the repository root beside ``.trivyignore``.
+ACCEPTANCES_FILE = ".lockfile-acceptances.toml"
+
+#: Exactly the keys one ``[[acceptance]]`` entry carries. A key this set does
+#: not name is refused: a misspelt ``expires`` must not read as "never".
+_ACCEPTANCE_KEYS = frozenset({"advisory", "package", "version", "expires", "reason"})
+
+
+@dataclass(frozen=True)
+class Acceptance:
+    """One advisory accepted against one exact pin, for a reason, until a date."""
+
+    advisory: str
+    package: str
+    version: str
+    expires: datetime.date
+    reason: str
+
+    def __post_init__(self) -> None:
+        """Refuse an entry that could match nothing or explain nothing."""
+        for field in ("advisory", "package", "version", "reason"):
+            value = getattr(self, field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"acceptance {field} is {value!r}, not a non-empty string")
+        if not isinstance(self.expires, datetime.date) or isinstance(
+            self.expires, datetime.datetime
+        ):
+            raise ValueError(f"acceptance expires is {self.expires!r}, not a TOML local date")
+
+    def matches(self, finding: Finding) -> bool:
+        """Whether this entry names ``finding``'s advisory against its exact pin."""
+        return (
+            self.advisory == finding.advisory
+            and self.package == finding.pin.name
+            and self.version == finding.pin.version
+        )
+
+
+def load_acceptances(root: Path) -> list[Acceptance]:
+    """The ledger's entries; an absent ledger is an empty one.
+
+    Raises ``ValueError`` on a ledger that cannot be read as written: a
+    malformed entry silently dropped would waive an advisory invisibly.
+    """
+    path = root / ACCEPTANCES_FILE
+    if not path.exists():
+        return []
+    data = tomllib.loads(_read(path))
+    if set(data) - {"acceptance"}:
+        raise ValueError(f"{ACCEPTANCES_FILE}: unknown table {sorted(set(data) - {'acceptance'})}")
+    entries = data.get("acceptance", [])
+    if not isinstance(entries, list):
+        raise ValueError(f"{ACCEPTANCES_FILE}: [[acceptance]] is not an array of tables")
+    acceptances = []
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or set(entry) != _ACCEPTANCE_KEYS:
+            raise ValueError(
+                f"{ACCEPTANCES_FILE}: entry {index + 1} must carry exactly the keys "
+                f"{sorted(_ACCEPTANCE_KEYS)}; it has {sorted(entry) if isinstance(entry, dict) else entry!r}"
+            )
+        acceptances.append(Acceptance(**entry))
+    return acceptances
+
+
+def apply_acceptances(
+    findings: list[Finding], acceptances: list[Acceptance], today: datetime.date
+) -> tuple[list[tuple[Finding, Acceptance]], list[tuple[Finding, str]], list[Acceptance]]:
+    """Split ``findings`` into accepted and failing, and name the unused entries.
+
+    A finding is accepted only while all three hold: an entry names its
+    advisory against its exact pin, the advisory still lists no fixed release,
+    and the entry has not expired. An entry that matched a finding counts as
+    used even when the acceptance no longer holds, so the failure says why
+    (fix released, or expired) instead of also calling the entry stale.
+    """
+    accepted: list[tuple[Finding, Acceptance]] = []
+    failing: list[tuple[Finding, str]] = []
+    used: set[int] = set()
+    for finding in findings:
+        entry = next((a for a in acceptances if a.matches(finding)), None)
+        if entry is None:
+            failing.append((finding, ""))
+            continue
+        used.add(id(entry))
+        if finding.fixed:
+            failing.append(
+                (
+                    finding,
+                    f"; {ACCEPTANCES_FILE} accepts it, but a fix exists: upgrade and drop the entry",
+                )
+            )
+        elif today >= entry.expires:
+            failing.append(
+                (finding, f"; its {ACCEPTANCES_FILE} acceptance expired {entry.expires}: re-review")
+            )
+        else:
+            accepted.append((finding, entry))
+    unused = [a for a in acceptances if id(a) not in used]
+    return accepted, failing, unused
 
 
 def _pypi_pin(source: str, name: str, version: str) -> Pin:
@@ -401,22 +514,47 @@ def main(argv: list[str] | None = None) -> int:
         print("check_lockfile_advisories: no lockfile found; refusing to pass", file=sys.stderr)
         return 2
     try:
+        acceptances = load_acceptances(args.root)
+    except CANNOT_RUN as exc:
+        print(f"check_lockfile_advisories: cannot read the acceptances: {exc}", file=sys.stderr)
+        return 2
+    try:
         findings = audit(pins, _http)
     except CANNOT_RUN as exc:
         print(f"check_lockfile_advisories: OSV lookup failed: {exc!r}", file=sys.stderr)
         return 2
 
-    if findings:
-        for item in findings:
+    today = datetime.datetime.now(datetime.UTC).date()
+    accepted, failing, unused = apply_acceptances(findings, acceptances, today)
+    for item, entry in accepted:
+        where = f"{item.pin.source}: {item.pin.name} {item.pin.version}"
+        print(
+            f"::warning file={item.pin.source}::{where} — {item.advisory} accepted "
+            f"until {entry.expires}: {entry.reason}"
+        )
+    if failing or unused:
+        for item, because in failing:
             fix = f"fixed in {', '.join(item.fixed)}" if item.fixed else "no fixed release listed"
             where = f"{item.pin.source}: {item.pin.name} {item.pin.version}"
-            print(f"::error file={item.pin.source}::{where} — {item.advisory} ({fix})")
+            print(f"::error file={item.pin.source}::{where} — {item.advisory} ({fix}){because}")
             if item.summary:
                 print(f"    {item.summary}")
-        print(f"\n{len(findings)} advisory finding(s) in {len({f.pin for f in findings})} pin(s).")
+        for entry in unused:
+            print(
+                f"::error file={ACCEPTANCES_FILE}::{entry.advisory} against "
+                f"{entry.package} {entry.version} matches no current finding: remove the entry"
+            )
+        print(
+            f"\n{len(failing)} advisory finding(s) in "
+            f"{len({f.pin for f, _ in failing})} pin(s); {len(unused)} stale acceptance(s)."
+        )
         return 1
     print(
-        f"check_lockfile_advisories: no known advisory in {len(pins)} pins "
+        f"check_lockfile_advisories: no unaccepted advisory in {len(pins)} pins "
+        f"across {len(sources)} lockfiles ({', '.join(sources)}); "
+        f"{len(accepted)} finding(s) accepted by {ACCEPTANCES_FILE}."
+        if accepted
+        else f"check_lockfile_advisories: no known advisory in {len(pins)} pins "
         f"across {len(sources)} lockfiles ({', '.join(sources)})."
     )
     return 0
