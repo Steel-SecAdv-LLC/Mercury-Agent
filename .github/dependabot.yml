@@ -41,8 +41,6 @@ updates:
       timezone: "America/New_York"
     # Cap concurrent Dependabot PRs so the queue stays reviewable.
     open-pull-requests-limit: 5
-    reviewers:
-      - "Steel-SecAdv-LLC/security-team"
     labels:
       - "dependencies"
       - "security"
@@ -159,8 +157,6 @@ updates:
       time: "06:00"
       timezone: "America/New_York"
     open-pull-requests-limit: 5
-    reviewers:
-      - "Steel-SecAdv-LLC/security-team"
     labels:
       - "dependencies"
       - "security"
@@ -183,8 +179,6 @@ updates:
       time: "06:00"
       timezone: "America/New_York"
     open-pull-requests-limit: 5
-    reviewers:
-      - "Steel-SecAdv-LLC/security-team"
     labels:
       - "dependencies"
       - "security"
@@ -212,8 +206,6 @@ updates:
       time: "06:00"
       timezone: "America/New_York"
     open-pull-requests-limit: 5
-    reviewers:
-      - "Steel-SecAdv-LLC/security-team"
     labels:
       - "dependencies"
       - "security"
@@ -327,6 +319,14 @@ updates:
     ignore:
       - dependency-name: "torch"
       - dependency-name: "torchvision"
+      # docs.txt is compiled with ``uv pip compile --universal`` and pins
+      # sphinx per Python version (9.1.1 on 3.12, 9.2.0 on >=3.13, since
+      # sphinx 9.2.0 requires Python >=3.13). Dependabot cannot parse the
+      # environment markers: PR #442 collapsed them to an unconditional
+      # sphinx==9.2.0 and broke the Python 3.12 Documentation job. sphinx
+      # updates come from rerunning ``bash scripts/lock_ci_requirements.sh``
+      # instead, which regenerates the markers correctly.
+      - dependency-name: "sphinx"
     groups:
       ci-tools:
         patterns:

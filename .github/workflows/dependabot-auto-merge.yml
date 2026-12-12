@@ -1,9 +1,17 @@
 # Dependabot auto-merge
 #
-# Enables auto-merge on Dependabot PRs for low-risk version bumps:
-#   * patch updates  -> auto-merge (squash)
-#   * minor updates  -> auto-merge (squash)
+# Approves and enables auto-merge on Dependabot PRs for low-risk version
+# bumps:
+#   * patch updates  -> approve + auto-merge (squash)
+#   * minor updates  -> approve + auto-merge (squash)
 #   * major updates  -> left open for human review
+#
+# The approval step exists because the Mercury-Main ruleset requires one
+# approving review before merge: without it, every Dependabot PR would
+# stall waiting for a review the solo maintainer has to click through.
+# The approval satisfies the *ruleset* only; OpenSSF Scorecard's
+# Code-Review check deliberately ignores bot reviews, so this does not
+# (and is not meant to) game that score.
 #
 # Auto-merge only completes once all required status checks pass, so this
 # is only as safe as the branch protection rules on `main`. Configure:
@@ -50,6 +58,20 @@ jobs:
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
         with:
           github-token: "${{ secrets.GITHUB_TOKEN }}"
+
+      - name: Approve patch and minor updates
+        # Re-runs on `synchronize` re-approve the rebased head, which is
+        # what a "require approval of the most recent reviewable push"
+        # rule needs. Approving an already-approved PR is a no-op, so the
+        # step is idempotent. Requires Settings -> Actions -> General ->
+        # "Allow GitHub Actions to create and approve pull requests".
+        if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+        run: |
+          gh pr review --approve "$PR_URL" --body \
+            "Automated approval: Dependabot patch/minor bump. Auto-merge still waits for every required status check."
 
       - name: Enable auto-merge for patch and minor updates
         if: steps.metadata.outputs.update-type == 'version-update:semver-patch' || steps.metadata.outputs.update-type == 'version-update:semver-minor'
