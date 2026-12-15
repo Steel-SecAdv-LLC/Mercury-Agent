@@ -651,6 +651,56 @@ def test_an_expired_acceptance_fails_the_gate_and_says_so(
     assert "acceptance expired 2000-01-01" in out and "::error" in out
 
 
+def _record_fix_commit_only(name: str) -> dict[str, Any]:
+    """An advisory whose only fix is an upstream commit, with no fixed release.
+
+    The shape PYSEC-2026-4406 took on 2026-12-15: a ``GIT`` range carrying the
+    fix commit beside an ``ECOSYSTEM`` range that still ends at
+    ``last_affected`` — the fix exists in the repository, no release carries
+    it, and nothing is installable.
+    """
+    return {
+        "summary": f"{name} advisory",
+        "affected": [
+            {
+                "package": {"name": name},
+                "ranges": [
+                    {
+                        "type": "GIT",
+                        "events": [{"introduced": "728c464"}, {"fixed": "506b3fa"}],
+                    },
+                    {
+                        "type": "ECOSYSTEM",
+                        "events": [{"introduced": "0"}, {"last_affected": "1.0.150"}],
+                    },
+                ],
+            }
+        ],
+    }
+
+
+def test_a_fix_commit_without_a_release_is_not_a_fix(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A pin can only move to a release, so only a release expires an acceptance."""
+    root = _repo(tmp_path, monkeypatch)
+    (root / gate.ACCEPTANCES_FILE).write_text(_ledger_entry(), encoding="utf-8")
+    osv = _Osv(
+        {("serde_json", "1.0.150"): ["RUSTSEC-2026-0649"]},
+        {"RUSTSEC-2026-0649": _record_fix_commit_only("serde_json")},
+    )
+    monkeypatch.setattr(gate, "_http", osv)
+    assert gate.main(["--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "accepted until 9999-01-01" in out and "::error" not in out
+    # Without the acceptance the finding still fails the gate, and its message
+    # does not offer the commit as a version to upgrade to.
+    (root / gate.ACCEPTANCES_FILE).unlink()
+    assert gate.main(["--root", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "no fixed release listed" in out and "506b3fa" not in out
+
+
 def test_an_acceptance_dies_the_day_a_fix_is_released(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

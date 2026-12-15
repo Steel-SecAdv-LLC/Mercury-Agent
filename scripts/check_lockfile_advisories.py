@@ -469,11 +469,21 @@ def _advisory_ids(pins: list[Pin], transport: Transport) -> dict[Pin, list[str]]
 
 
 def _fixed_versions(record: dict[str, Any], pin: Pin) -> tuple[str, ...]:
+    """The released versions the advisory names as fixed, for ``pin``'s package.
+
+    Only release ranges count. A ``GIT`` range names the fix *commit*, which
+    exists upstream before any release carries it: PYSEC-2026-4406 gained one
+    while orjson's newest release was still affected, and reading it as a fix
+    told the gate to demand an upgrade that did not exist (and told the
+    acceptances ledger to expire an acceptance nothing could replace). A pin
+    can only move to a release, so only a release is a fix here.
+    """
     fixed = {
         event["fixed"]
         for affected in record.get("affected", [])
         if affected.get("package", {}).get("name", "").lower() == pin.name.lower()
         for rng in affected.get("ranges", [])
+        if rng.get("type") != "GIT"
         for event in rng.get("events", [])
         if "fixed" in event
     }
