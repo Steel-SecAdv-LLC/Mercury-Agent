@@ -43,7 +43,7 @@ jobs:
         # with the resolver that wrote uv.lock.
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version-file: requirements/ci/uv.txt
 
       - name: Install the replay's dependencies
         run: |

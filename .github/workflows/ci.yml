@@ -125,10 +125,12 @@ jobs:
         # uv installs from uv.lock: one cross-platform resolution of every
         # extra, resolved and downloaded in parallel, with a global hardlinked
         # cache keyed on the lockfile so a repeat install is near-instant. The
-        # uv version is pinned to the one the Dockerfile installs.
+        # uv version is read from the same hash-locked file the Dockerfile
+        # installs from, so one Dependabot bump of requirements/ci moves every
+        # lane together (no literal pins to keep in step).
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version-file: requirements/ci/uv.txt
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -392,10 +394,12 @@ jobs:
         # uv installs from uv.lock: one cross-platform resolution of every
         # extra, resolved and downloaded in parallel, with a global hardlinked
         # cache keyed on the lockfile so a repeat install is near-instant. The
-        # uv version is pinned to the one the Dockerfile installs.
+        # uv version is read from the same hash-locked file the Dockerfile
+        # installs from, so one Dependabot bump of requirements/ci moves every
+        # lane together (no literal pins to keep in step).
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version-file: requirements/ci/uv.txt
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -666,10 +670,12 @@ jobs:
         # uv installs from uv.lock: one cross-platform resolution of every
         # extra, resolved and downloaded in parallel, with a global hardlinked
         # cache keyed on the lockfile so a repeat install is near-instant. The
-        # uv version is pinned to the one the Dockerfile installs.
+        # uv version is read from the same hash-locked file the Dockerfile
+        # installs from, so one Dependabot bump of requirements/ci moves every
+        # lane together (no literal pins to keep in step).
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version-file: requirements/ci/uv.txt
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -1228,10 +1234,12 @@ jobs:
         # uv installs from uv.lock: one cross-platform resolution of every
         # extra, resolved and downloaded in parallel, with a global hardlinked
         # cache keyed on the lockfile so a repeat install is near-instant. The
-        # uv version is pinned to the one the Dockerfile installs.
+        # uv version is read from the same hash-locked file the Dockerfile
+        # installs from, so one Dependabot bump of requirements/ci moves every
+        # lane together (no literal pins to keep in step).
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version-file: requirements/ci/uv.txt
           enable-cache: true
           cache-dependency-glob: uv.lock
 
@@ -1597,10 +1605,12 @@ jobs:
         # uv installs from uv.lock: one cross-platform resolution of every
         # extra, resolved and downloaded in parallel, with a global hardlinked
         # cache keyed on the lockfile so a repeat install is near-instant. The
-        # uv version is pinned to the one the Dockerfile installs.
+        # uv version is read from the same hash-locked file the Dockerfile
+        # installs from, so one Dependabot bump of requirements/ci moves every
+        # lane together (no literal pins to keep in step).
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: "0.13.13"
+          version-file: requirements/ci/uv.txt
           enable-cache: true
           cache-dependency-glob: uv.lock
 

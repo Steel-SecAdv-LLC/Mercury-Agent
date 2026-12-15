@@ -58,16 +58,64 @@ def _dockerfile_uv_pins(dockerfile: str) -> set[str]:
     return pins
 
 
-def test_ci_lanes_and_dockerfile_pin_the_same_uv_version() -> None:
-    ci = CI.read_text(encoding="utf-8")
+#: Every workflow that sets up uv. ``requirements/ci/uv.txt`` is the one
+#: source of the uv version: the hash-locked compile of ``uv.in`` that the
+#: Dockerfile installs with ``--require-hashes``, and the file every
+#: ``setup-uv`` step reads through ``version-file``. A Dependabot bump of
+#: ``requirements/ci`` therefore moves the Dockerfile and every lane together,
+#: with no literal workflow pins to keep in step (the drift that failed
+#: ci-tools bumps #442 and #452).
+UV_WORKFLOWS = (
+    ".github/workflows/ci.yml",
+    ".github/workflows/dependabot-replay.yml",
+    ".github/workflows/release.yml",
+)
+UV_TXT = "requirements/ci/uv.txt"
+
+
+def _setup_uv_blocks(workflow: str) -> list[str]:
+    """Each ``astral-sh/setup-uv`` step's ``with:`` block, to its next step."""
+    blocks = re.split(r"^\s*- (?:name|uses):", workflow, flags=re.M)
+    return [b for b in blocks if "astral-sh/setup-uv@" in b]
+
+
+def test_every_lane_reads_the_uv_version_from_the_hash_locked_file() -> None:
     dockerfile = DOCKERFILE.read_text(encoding="utf-8")
-    ci_versions = set(re.findall(r'^\s+version: "(\d+\.\d+\.\d+)"\s*$', ci, re.M))
     # uv reaches the image only through a hash-locked requirement file: an
     # unhashed ``uv==`` literal in the Dockerfile would bypass the lock.
-    assert not re.search(r"uv==\d", dockerfile), "install uv from requirements/ci/uv.txt"
+    assert not re.search(r"uv==\d", dockerfile), f"install uv from {UV_TXT}"
     docker_versions = _dockerfile_uv_pins(dockerfile)
     assert len(docker_versions) == 1, docker_versions
-    assert ci_versions == docker_versions, (ci_versions, docker_versions)
+
+    # uv.txt is the compile of uv.in; the two name one version together.
+    uv_in = (REPO / "requirements/ci/uv.in").read_text(encoding="utf-8")
+    in_pin = re.findall(r"^uv==(\d+\.\d+\.\d+)$", uv_in, re.M)
+    assert in_pin and set(in_pin) == docker_versions, (in_pin, docker_versions)
+
+    # setup-uv v10 dispatches version-file parsers on the file suffix and
+    # reads a ``.txt`` file line by line for ``uv<specifier>`` (its
+    # requirements parser; a missing or unparseable file fails the step
+    # loudly). Mirror that read so a reshaped uv.txt that the action would
+    # no longer parse fails here, on the pull request that reshapes it.
+    first = next(
+        (
+            m
+            for line in (REPO / UV_TXT).read_text(encoding="utf-8").split("\n")
+            if (m := re.match(r"^uv\s*((?:[=<>~!]+\s*[^\s,]+\s*,?\s*)+)", line.split(";")[0]))
+        ),
+        None,
+    )
+    assert first is not None, f"{UV_TXT} holds no uv pin setup-uv could read"
+    assert {re.sub(r"\s", "", first.group(1)).removeprefix("==")} == docker_versions
+
+    for rel in UV_WORKFLOWS:
+        blocks = _setup_uv_blocks((REPO / rel).read_text(encoding="utf-8"))
+        assert blocks, f"{rel}: no setup-uv step"
+        for block in blocks:
+            assert f"version-file: {UV_TXT}" in block, f"{rel}: a setup-uv step misses it"
+            assert not re.search(
+                r'^\s+version: "', block, re.M
+            ), f"{rel}: a literal uv pin would drift from {UV_TXT}"
 
 
 def test_hardening_lane_checks_the_lock_and_builder_copies_it() -> None:
