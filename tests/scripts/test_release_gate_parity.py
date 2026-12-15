@@ -147,11 +147,21 @@ def test_shared_setup_steps_are_identical(uses: str) -> None:
 
 
 def test_the_gate_uses_cis_uv_pin_without_its_cache() -> None:
-    """Same uv revision and version as ml-tests; the cache is the one deliberate difference."""
+    """Same uv revision and source-of-version as ml-tests; the cache is the one difference.
+
+    Both read the version through ``version-file`` from the hash-locked
+    ``requirements/ci/uv.txt`` (the file the Dockerfile installs uv from), so
+    the pin itself cannot drift between the lane and the gate; a literal
+    ``version:`` on either side would reopen that drift and is refused.
+    """
     lane = _step(_ml_lane(), uses="astral-sh/setup-uv@")
     gate = _step(_release_gate(), uses="astral-sh/setup-uv@")
     assert gate["uses"] == lane["uses"], "setup-uv pinned to a different revision than CI"
-    assert gate["with"]["version"] == lane["with"]["version"], "a different uv version than CI"
+    for step, where in ((lane, "ml-tests"), (gate, "release gate")):
+        assert (
+            step["with"].get("version-file") == "requirements/ci/uv.txt"
+        ), f"the {where} does not read uv from the hash-locked requirements/ci/uv.txt"
+        assert "version" not in step["with"], f"a literal uv pin in the {where} would drift"
     assert gate["with"].get("enable-cache") is False, (
         "the release gate restores the uv cache; a release must not run on inputs a "
         "previous run wrote"
