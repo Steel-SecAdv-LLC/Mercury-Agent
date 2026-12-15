@@ -1,0 +1,11 @@
+# Code owners (GitHub CODEOWNERS).
+#
+# Every path is owned by the repository maintainer. With the Mercury-Main
+# ruleset's "require code owner review" enabled, this file is what makes
+# that toggle effective (OpenSSF Scorecard Branch-Protection, Tier 4:
+# "Require review from code owners").
+#
+# Order matters: the last matching pattern wins. A single catch-all is
+# deliberate for a solo-maintained repository; add narrower rules above it
+# as more owners join.
+* @Steel-SecAdv-LLC

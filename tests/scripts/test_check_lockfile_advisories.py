@@ -588,6 +588,169 @@ def test_main_refuses_to_pass_with_no_lockfile(
     assert gate.main(["--root", str(tmp_path)]) == 2
 
 
+# --- the accepted-risk ledger -------------------------------------------------
+
+
+def _record_unfixed(name: str) -> dict[str, Any]:
+    """An advisory in force with no fixed release listed."""
+    return {
+        "summary": f"{name} advisory",
+        "affected": [
+            {
+                "package": {"name": name},
+                "ranges": [{"events": [{"introduced": "0"}]}],
+            }
+        ],
+    }
+
+
+def _ledger_entry(
+    advisory: str = "RUSTSEC-2026-0649",
+    version: str = "1.0.150",
+    expires: str = "9999-01-01",
+) -> str:
+    return (
+        "[[acceptance]]\n"
+        f'advisory = "{advisory}"\n'
+        'package = "serde_json"\n'
+        f'version = "{version}"\n'
+        f"expires = {expires}\n"
+        'reason = "no fixed release; crate is irreducible"\n'
+    )
+
+
+def test_an_acceptance_quiets_an_unfixed_advisory_until_it_expires(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repo(tmp_path, monkeypatch)
+    (root / gate.ACCEPTANCES_FILE).write_text(_ledger_entry(), encoding="utf-8")
+    osv = _Osv(
+        {("serde_json", "1.0.150"): ["RUSTSEC-2026-0649"]},
+        {"RUSTSEC-2026-0649": _record_unfixed("serde_json")},
+    )
+    monkeypatch.setattr(gate, "_http", osv)
+    assert gate.main(["--root", str(root)]) == 0
+    out = capsys.readouterr().out
+    assert "::warning file=rust_crypto/Cargo.lock::" in out
+    assert "accepted until 9999-01-01: no fixed release" in out
+    assert "::error" not in out
+
+
+def test_an_expired_acceptance_fails_the_gate_and_says_so(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    root = _repo(tmp_path, monkeypatch)
+    (root / gate.ACCEPTANCES_FILE).write_text(_ledger_entry(expires="2000-01-01"), encoding="utf-8")
+    osv = _Osv(
+        {("serde_json", "1.0.150"): ["RUSTSEC-2026-0649"]},
+        {"RUSTSEC-2026-0649": _record_unfixed("serde_json")},
+    )
+    monkeypatch.setattr(gate, "_http", osv)
+    assert gate.main(["--root", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "acceptance expired 2000-01-01" in out and "::error" in out
+
+
+def test_an_acceptance_dies_the_day_a_fix_is_released(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ledger is only for the unfixable; a published fix reopens the gate."""
+    root = _repo(tmp_path, monkeypatch)
+    (root / gate.ACCEPTANCES_FILE).write_text(_ledger_entry(), encoding="utf-8")
+    osv = _Osv(
+        {("serde_json", "1.0.150"): ["RUSTSEC-2026-0649"]},
+        {"RUSTSEC-2026-0649": _record("serde_json", "1.0.157")},
+    )
+    monkeypatch.setattr(gate, "_http", osv)
+    assert gate.main(["--root", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "a fix exists: upgrade and drop the entry" in out and "1.0.157" in out
+
+
+@pytest.mark.parametrize(
+    ("advisory", "version"),
+    [("RUSTSEC-2026-0650", "1.0.150"), ("RUSTSEC-2026-0649", "1.0.149")],
+    ids=["other-advisory", "other-version"],
+)
+def test_an_acceptance_is_for_one_advisory_against_one_exact_pin(
+    advisory: str,
+    version: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A near-miss entry accepts nothing, and is itself named as stale."""
+    root = _repo(tmp_path, monkeypatch)
+    (root / gate.ACCEPTANCES_FILE).write_text(
+        _ledger_entry(advisory=advisory, version=version), encoding="utf-8"
+    )
+    osv = _Osv(
+        {("serde_json", "1.0.150"): ["RUSTSEC-2026-0649"]},
+        {"RUSTSEC-2026-0649": _record_unfixed("serde_json")},
+    )
+    monkeypatch.setattr(gate, "_http", osv)
+    assert gate.main(["--root", str(root)]) == 1
+    out = capsys.readouterr().out
+    assert "RUSTSEC-2026-0649 (no fixed release listed)" in out
+    assert "matches no current finding: remove the entry" in out
+
+
+def test_a_stale_acceptance_alone_fails_an_otherwise_clean_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The ledger cannot outlive what it accepts: upgrade and entry go together."""
+    root = _repo(tmp_path, monkeypatch)
+    (root / gate.ACCEPTANCES_FILE).write_text(_ledger_entry(), encoding="utf-8")
+    monkeypatch.setattr(gate, "_http", _Osv({}, {}))
+    assert gate.main(["--root", str(root)]) == 1
+    assert "matches no current finding" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "ledger",
+    [
+        "[[acceptance]\nadvisory = ",
+        '[acceptance]\nadvisory = "X-1"\n',
+        "[[other]]\nkey = 1\n",
+        _ledger_entry().replace("expires = 9999-01-01", "expires = 9999-01-01T00:00:00Z"),
+        _ledger_entry().replace("expires", "experies"),
+        _ledger_entry() + 'extra = "key"\n',
+        _ledger_entry().replace('"serde_json"', '""'),
+        _ledger_entry().replace('advisory = "RUSTSEC-2026-0649"\n', ""),
+    ],
+    ids=[
+        "bad-toml",
+        "acceptance-not-an-array",
+        "unknown-table",
+        "expires-a-datetime-not-a-date",
+        "misspelt-expires",
+        "unknown-key",
+        "empty-package",
+        "missing-advisory",
+    ],
+)
+def test_a_ledger_that_cannot_be_read_as_written_stops_the_audit(
+    ledger: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A malformed entry silently dropped would waive an advisory invisibly (2)."""
+    root = _repo(tmp_path, monkeypatch)
+    (root / gate.ACCEPTANCES_FILE).write_text(ledger, encoding="utf-8")
+    monkeypatch.setattr(gate, "_http", _Osv({}, {}))
+    assert gate.main(["--root", str(root)]) == 2
+    assert "cannot read the acceptances" in capsys.readouterr().err
+
+
+def test_the_repository_ledger_parses_and_names_only_pinned_packages() -> None:
+    """Every real entry points at a pin a tracked lockfile actually carries."""
+    entries = gate.load_acceptances(REPO)
+    pinned = {(p.name, p.version) for p in gate.collect(REPO, gate.tracked_files(REPO))}
+    for entry in entries:
+        assert (entry.package, entry.version) in pinned, (
+            f"{entry.advisory}: {entry.package} {entry.version} is no longer pinned; "
+            f"remove its entry from {gate.ACCEPTANCES_FILE}"
+        )
+
+
 # --- the live repository -----------------------------------------------------
 
 

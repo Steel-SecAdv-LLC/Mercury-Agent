@@ -1,0 +1,53 @@
+# Mercury Agent — lockfile-advisory accepted-risk ledger (machine-enforced).
+#
+# Consumed by scripts/check_lockfile_advisories.py, the BLOCKING gate in the
+# Dependency Security Scan lane, under the same rules as .trivyignore:
+#
+#   * Only advisories with NO fixed release, in a pin that is genuinely
+#     irreducible, belong here. The gate refuses an entry the moment the
+#     advisory lists a fixed release, when it expires (90 days: the
+#     documented quarterly review cadence), and when it matches no current
+#     finding — a stale entry fails the gate instead of lingering.
+#   * Entries require owner review; record the exposure and the source.
+#
+# orjson 3.13.0 (uv.lock), accepted 2026-12-12:
+#   PYSEC-2026-4403/4404/4405/4406 were published 2026-12-12 against orjson
+#   with no fixed release; 3.13.0 is the newest release on PyPI, and
+#   PYSEC-2026-4403 affects every release since 2.0.10, so neither an
+#   upgrade nor a downgrade exists. The pin is irreducible: its only
+#   dependent is nixtla (the TimeGPT client used by
+#   src/omni_mercury_engine/models/foundation/timegpt_adapter.py), which
+#   requires orjson unconditionally at every released version through 0.9.0,
+#   and nothing in src/ imports orjson directly. Exposure is therefore
+#   orjson (de)serialising the nixtla client's own TimeGPT API payloads,
+#   not attacker-supplied JSON. Re-review: drop these entries the day
+#   ijl/orjson publishes a fixed release (the gate will insist), or at
+#   expiry, whichever comes first.
+
+[[acceptance]]
+advisory = "PYSEC-2026-4403"
+package = "orjson"
+version = "3.13.0"
+expires = 2027-03-12
+reason = "No fixed orjson release exists (newest is 3.13.0; affected since 2.0.10). Sole dependent nixtla requires orjson at every version; exposure is the TimeGPT client's own API payloads."
+
+[[acceptance]]
+advisory = "PYSEC-2026-4404"
+package = "orjson"
+version = "3.13.0"
+expires = 2027-03-12
+reason = "No fixed orjson release exists. Sole dependent nixtla requires orjson at every version; exposure is the TimeGPT client's own API payloads."
+
+[[acceptance]]
+advisory = "PYSEC-2026-4405"
+package = "orjson"
+version = "3.13.0"
+expires = 2027-03-12
+reason = "No fixed orjson release exists. Sole dependent nixtla requires orjson at every version; exposure is the TimeGPT client's own API payloads."
+
+[[acceptance]]
+advisory = "PYSEC-2026-4406"
+package = "orjson"
+version = "3.13.0"
+expires = 2027-03-12
+reason = "No fixed orjson release exists. Sole dependent nixtla requires orjson at every version; exposure is the TimeGPT client's own API payloads."
