@@ -30,9 +30,12 @@ module pins offline:
 * the policy CVEs are not also in the acceptance ledger, and both blocking
   Trivy gates pass the policy alongside the ledger.
 
-It also keeps the one sqlite condition that does not depend on a fix:
+It also keeps the acceptance conditions that do not depend on a fix:
 CVE-2026-119586 (the ``sqlite3`` shell's ``.recover``) affects the shell
-through 3.54.1, so the image must keep not installing the shell.
+through 3.54.1, so the image must keep not installing the shell; and
+CVE-2026-91094 (dpkg's "3.0 (quilt)" source-unpack symlink traversal)
+lives in ``dpkg-source``/``Dpkg::Source``, so the image must keep not
+installing ``dpkg-dev`` or ``libdpkg-perl``.
 """
 
 from __future__ import annotations
@@ -313,4 +316,20 @@ def test_dockerfile_installs_no_sqlite3_shell() -> None:
     assert "sqlite3" not in installed, (
         "the Dockerfile installs the sqlite3 command-line shell, which carries "
         "CVE-2026-119586 (.recover command injection) with no fixed version"
+    )
+
+
+def test_dockerfile_installs_no_dpkg_source_tooling() -> None:
+    """CVE-2026-91094 is in dpkg-source's quilt unpack path; that tooling stays out.
+
+    The accepted dpkg entry in ``.trivyignore`` rests on the vulnerable code
+    (``dpkg-source`` and the ``Dpkg::Source`` perl modules) not being in the
+    image; those ship in ``dpkg-dev`` and ``libdpkg-perl``.
+    """
+    installed = _apt_package_names(_DOCKERFILE.read_text(encoding="utf-8"))
+    overlap = {"dpkg-dev", "libdpkg-perl"} & installed
+    assert not overlap, (
+        f"the Dockerfile installs {sorted(overlap)}, the dpkg source-package "
+        "tooling that carries CVE-2026-91094 (symlink traversal unpacking "
+        '"3.0 (quilt)" source packages) with no fixed version on trixie'
     )
