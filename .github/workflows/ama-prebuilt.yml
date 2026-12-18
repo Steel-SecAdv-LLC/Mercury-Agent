@@ -230,7 +230,7 @@ jobs:
           } > ../RELEASE_NOTES.md
 
       - name: Create or update the release
-        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3
+        uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           tag_name: ama-native-${{ inputs.ama-ref }}
           name: AMA native backend ${{ inputs.ama-ref }}
